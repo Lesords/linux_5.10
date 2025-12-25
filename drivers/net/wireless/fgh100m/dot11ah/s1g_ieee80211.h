@@ -12,6 +12,8 @@
 /*
  * Copyright 2017-2022 Morse Micro
  *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ *
  */
 
 /*
@@ -47,36 +49,44 @@ struct __ieee80211_vendor_ie_elem {
 	u8 attr[];
 } __packed;
 
-#define IS_WMM_IE(ven_ie) (ven_ie->oui[0] == 0x00 && \
-							ven_ie->oui[1] == 0x50 && \
-							ven_ie->oui[2] == 0xf2 && \
-							ven_ie->oui_type == 2 && \
-							ven_ie->oui_sub_type == 1)
+#define IS_WMM_IE(_ven_ie) \
+	((_ven_ie)->oui[0] == 0x00 && \
+	 (_ven_ie)->oui[1] == 0x50 && \
+	 (_ven_ie)->oui[2] == 0xf2 && \
+	 (_ven_ie)->oui_type == 2 && \
+	 (_ven_ie)->oui_sub_type == 1)
 
-/* Following values are as per S1G Operation IE channel width subfields (Table 10-32 in 802.11-2020) */
-#define S1G_CHAN_1MHZ 0
-#define S1G_CHAN_2MHZ 1
-#define S1G_CHAN_4MHZ 3
-#define S1G_CHAN_8MHZ 7
-#define S1G_CHAN_16MHZ 15
-
-/*
- * These structures are already in K5.10, lets use them
+#if KERNEL_VERSION(5, 10, 0) > MAC80211_VERSION_CODE
+/**
+ * enum ieee80211_s1g_chanwidth
+ * These are defined in IEEE802.11-2016ah Table 10-20
+ * as BSS Channel Width
+ *
+ * @IEEE80211_S1G_CHANWIDTH_1MHZ: 1MHz operating channel
+ * @IEEE80211_S1G_CHANWIDTH_2MHZ: 2MHz operating channel
+ * @IEEE80211_S1G_CHANWIDTH_4MHZ: 4MHz operating channel
+ * @IEEE80211_S1G_CHANWIDTH_8MHZ: 8MHz operating channel
+ * @IEEE80211_S1G_CHANWIDTH_16MHZ: 16MHz operating channel
  */
-#if KERNEL_VERSION(5, 10, 1) > MAC80211_VERSION_CODE
+enum ieee80211_s1g_chanwidth {
+	IEEE80211_S1G_CHANWIDTH_1MHZ = 0,
+	IEEE80211_S1G_CHANWIDTH_2MHZ = 1,
+	IEEE80211_S1G_CHANWIDTH_4MHZ = 3,
+	IEEE80211_S1G_CHANWIDTH_8MHZ = 7,
+	IEEE80211_S1G_CHANWIDTH_16MHZ = 15,
+};
+#endif
 
-#define IEEE80211_STYPE_S1G_BEACON	0x0010
+/* PV1 standard suggests the bit to be From DS unlike the
+ * kernel definition of IEEE80211_PV1_FCTL_TODS
+ */
+#define IEEE80211_PV1_FCTL_FROMDS          0x0100
 
-#define IEEE80211_S1G_BCN_NEXT_TBTT	0x100
-
-/* convert frequencies */
-#define MHZ_TO_KHZ(freq) ((freq) * 1000)
-#define KHZ_TO_MHZ(freq) ((freq) / 1000)
-
+#if KERNEL_VERSION(5, 8, 0) > MAC80211_VERSION_CODE
 /**
  * struct ieee80211_channel - channel definition
  *
- * The new ieee80211_channel from K5.10 supporting S1G.
+ * The new ieee80211_channel from K5.8 supporting S1G.
  */
 struct ieee80211_channel_s1g {
 	enum nl80211_band band;
@@ -95,25 +105,79 @@ struct ieee80211_channel_s1g {
 	unsigned int dfs_cac_ms;
 };
 
-// struct ieee80211_ext {
-// 	__le16 frame_control;
-// 	__le16 duration;
-// 	union {
-// 		struct {
-// 			u8 sa[ETH_ALEN];
-// 			__le32 timestamp;
-// 			u8 change_seq;
-// 			u8 variable[];
-// 		} __packed s1g_beacon;
-// 		struct {
-// 			u8 sa[ETH_ALEN];
-// 			__le32 timestamp;
-// 			u8 change_seq;
-// 			u8 next_tbtt[3];
-// 			u8 variable[];
-// 		} __packed s1g_short_beacon;
-// 	} u;
-// } __packed __aligned(2);
+#define IEEE80211_STYPE_S1G_BEACON	0x0010
+
+#define IEEE80211_S1G_BCN_NEXT_TBTT	0x100
+
+/* convert frequencies */
+#define MHZ_TO_KHZ(freq) ((freq) * 1000)
+#define KHZ_TO_MHZ(freq) ((freq) / 1000)
+
+/**
+ * ieee80211_is_ext - check if type is IEEE80211_FTYPE_EXT
+ * @fc: frame control bytes in little-endian byteorder
+ */
+static inline int ieee80211_is_ext(__le16 fc)
+{
+	return (fc & cpu_to_le16(IEEE80211_FCTL_FTYPE)) ==
+		   cpu_to_le16(IEEE80211_FTYPE_EXT);
+}
+
+/**
+ * ieee80211_is_s1g_beacon - check if type is S1G Beacon
+ * @fc: frame control bytes in little-endian byteorder
+ */
+static inline int ieee80211_is_s1g_beacon(__le16 fc)
+{
+	return (ieee80211_is_ext(fc) &&
+		((fc & cpu_to_le16(IEEE80211_FCTL_STYPE)) ==
+			cpu_to_le16(IEEE80211_STYPE_S1G_BEACON)));
+}
+
+/**
+ * ieee80211_channel_to_khz - convert ieee80211_channel to frequency in KHz
+ * @chan: struct ieee80211_channel to convert
+ * Return: The corresponding frequency (in KHz)
+ */
+static inline u32
+ieee80211_channel_to_khz(const struct ieee80211_channel_s1g *chan)
+{
+	return MHZ_TO_KHZ(chan->center_freq) + chan->freq_offset;
+}
+
+struct ieee80211_s1g_cap {
+	u8 capab_info[10];
+	u8 supp_mcs_nss[5];
+} __packed;
+#else
+
+#define ieee80211_channel_s1g ieee80211_channel
+
+#endif
+
+/* These structures are already in K5.10, lets use them */
+#if KERNEL_VERSION(5, 10, 11) > MAC80211_VERSION_CODE
+
+#define ieee80211_ext mm_ieee80211_ext
+struct mm_ieee80211_ext {
+	__le16 frame_control;
+	__le16 duration;
+	union {
+		struct {
+			u8 sa[ETH_ALEN];
+			__le32 timestamp;
+			u8 change_seq;
+			u8 variable[];
+		} __packed s1g_beacon;
+		struct {
+			u8 sa[ETH_ALEN];
+			__le32 timestamp;
+			u8 change_seq;
+			u8 next_tbtt[3];
+			u8 variable[];
+		} __packed s1g_short_beacon;
+	} u;
+} __packed __aligned(2);
 
 /**
  * enum morse_dot11ah_channel_flags - channel flags
@@ -133,84 +197,35 @@ struct ieee80211_channel_s1g {
  *
  */
 enum morse_dot11ah_channel_flags {
-	IEEE80211_CHAN_1MHZ		= 1<<14,
-	IEEE80211_CHAN_2MHZ		= 1<<15,
-	IEEE80211_CHAN_4MHZ		= 1<<16,
-	IEEE80211_CHAN_8MHZ		= 1<<17,
-	IEEE80211_CHAN_16MHZ		= 1<<18,
+	IEEE80211_CHAN_1MHZ		= BIT(14),
+	IEEE80211_CHAN_2MHZ		= BIT(15),
+	IEEE80211_CHAN_4MHZ		= BIT(16),
+	IEEE80211_CHAN_8MHZ		= BIT(17),
+	IEEE80211_CHAN_16MHZ		= BIT(18),
 };
-
-/**
- * ieee80211_channel_to_khz - convert ieee80211_channel to frequency in KHz
- * @chan: struct ieee80211_channel to convert
- * Return: The corresponding frequency (in KHz)
- */
-static inline u32
-ieee80211_channel_to_khz(const struct ieee80211_channel_s1g *chan)
-{
-	return MHZ_TO_KHZ(chan->center_freq) + chan->freq_offset;
-}
-
-/**
- * ieee80211_is_ext - check if type is IEEE80211_FTYPE_EXT
- * @fc: frame control bytes in little-endian byteorder
- */
-#if 0
-static inline int ieee80211_is_ext(__le16 fc)
-{
-	return (fc & cpu_to_le16(IEEE80211_FCTL_FTYPE)) ==
-		   cpu_to_le16(IEEE80211_FTYPE_EXT);
-}
-#endif
-
-/**
- * ieee80211_is_s1g_beacon - check if type is S1G Beacon
- * @fc: frame control bytes in little-endian byteorder
- */
-static inline int ieee80211_is_s1g_beacon(__le16 fc)
-{
-	return (ieee80211_is_ext(fc) &&
-		((fc & cpu_to_le16(IEEE80211_FCTL_STYPE)) ==
-			cpu_to_le16(IEEE80211_STYPE_S1G_BEACON)));
-}
 
 /**
  * ieee80211_next_tbtt_present - check if IEEE80211_FTYPE_EXT &&
  * IEEE80211_STYPE_S1G_BEACON && IEEE80211_S1G_BCN_NEXT_TBTT
  * @fc: frame control bytes in little-endian byteorder
  */
-#if 0
 static inline bool ieee80211_next_tbtt_present(__le16 fc)
 {
 	return (fc & cpu_to_le16(IEEE80211_FCTL_FTYPE | IEEE80211_FCTL_STYPE)) ==
 	       cpu_to_le16(IEEE80211_FTYPE_EXT | IEEE80211_STYPE_S1G_BEACON) &&
 	       fc & cpu_to_le16(IEEE80211_S1G_BCN_NEXT_TBTT);
 }
-#endif
 
 /**
  * ieee80211_is_s1g_short_beacon - check if next tbtt present bit is set. Only
  * true for S1G beacons when they're short.
  * @fc: frame control bytes in little-endian byteorder
  */
-#if 0
 static inline bool ieee80211_is_s1g_short_beacon(__le16 fc)
 {
 	return ieee80211_is_s1g_beacon(fc) && ieee80211_next_tbtt_present(fc);
 }
-#endif
 
-#else
-
-#define ieee80211_channel_s1g ieee80211_channel
-
-#endif
-
-#if KERNEL_VERSION(5, 8, 0) > MAC80211_VERSION_CODE
-struct ieee80211_s1g_cap {
-	u8 capab_info[10];
-	u8 supp_mcs_nss[5];
-} __packed;
 #endif
 
 #if KERNEL_VERSION(4, 12, 0) > MAC80211_VERSION_CODE
@@ -268,7 +283,7 @@ void morse_unii4_band_chan_to_op_class(struct cfg80211_chan_def *chandef, u8 *op
  * Below function is an extension. This needs to be patched on 5.10 kernel.
  * Kernel func in include/linux/ieee80211.h is checking only for the presence
  * of next TBTT bit in frame control, whereas compressed SSID is more acccurate
- * flag to check if it's short beacon. For now we will use below function.
+ * flag to check if it's a short beacon. For now we will use below function.
  */
 #define IEEE80211_FCTL_COMPR_SSID	0x0200
 /**

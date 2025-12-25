@@ -1,5 +1,7 @@
 /*
- * Copyright 2021 Morse Micro
+ * Copyright 2021-2023 Morse Micro
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
  *
  */
 
@@ -31,6 +33,9 @@
 #define PAGE_RETURN_NOTIFY_INT	4
 #endif
 
+/* Time in milliseconds to wait for the beacon tasklet to queue the beacon to skbq */
+#define BEACON_TASKLET_WAITQ_TIMEOUT 1
+
 static int is_pageset_locked(struct morse_pageset *pageset)
 {
 	return test_bit(0, &pageset->access_lock);
@@ -43,7 +48,7 @@ static int pageset_lock(struct morse_pageset *pageset)
 	return 0;
 }
 
-void pageset_unlock(struct morse_pageset *pageset)
+static void pageset_unlock(struct morse_pageset *pageset)
 {
 	clear_bit_unlock(0, &pageset->access_lock);
 }
@@ -67,55 +72,19 @@ static inline struct morse_skbq *pageset2cmdq(struct morse_pageset *pageset)
 	return &pageset->cmd_q;
 }
 
-static inline struct morse_pageset *q2pageset(struct morse_skbq *mq)
-{
-	int count;
-	struct morse_pageset *pageset;
-	const struct morse *mors = mq->mors;
-
-	for (pageset = mors->chip_if->pagesets, count = 0;
-	     count < mors->chip_if->pageset_count; pageset++, count++) {
-		int i;
-
-		if (&pageset->cmd_q == mq)
-			return pageset;
-
-		if (&pageset->beacon_q == mq)
-			return pageset;
-
-		if (&pageset->mgmt_q == mq)
-			return pageset;
-
-		for (i = 0; i < ARRAY_SIZE(pageset->data_qs); i++)
-			if (&pageset->data_qs[i] == mq)
-				return pageset;
-	}
-	return NULL;
-}
 static struct morse_skbq *skbq_pageset_cmd_tc_q(struct morse *mors)
 {
-	return (mors->chip_if->to_chip_pageset) ?
-		&mors->chip_if->to_chip_pageset->cmd_q : NULL;
+	return (mors->chip_if->to_chip_pageset) ? &mors->chip_if->to_chip_pageset->cmd_q : NULL;
 }
 
 static struct morse_skbq *skbq_pageset_bcn_tc_q(struct morse *mors)
 {
-	return (mors->chip_if->to_chip_pageset) ?
-		&mors->chip_if->to_chip_pageset->beacon_q : NULL;
+	return (mors->chip_if->to_chip_pageset) ? &mors->chip_if->to_chip_pageset->beacon_q : NULL;
 }
 
 static struct morse_skbq *skbq_pageset_mgmt_tc_q(struct morse *mors)
 {
-	return (mors->chip_if->to_chip_pageset) ?
-		&mors->chip_if->to_chip_pageset->mgmt_q : NULL;
-}
-
-static void skbq_pageset_close(struct morse_skbq *mq)
-{
-	struct morse_pageset *pageset = q2pageset(mq);
-
-	if (pageset->flags & MORSE_CHIP_IF_FLAGS_DIR_TO_HOST)
-		cancel_work_sync(&mq->dispatch_work);
+	return (mors->chip_if->to_chip_pageset) ? &mors->chip_if->to_chip_pageset->mgmt_q : NULL;
 }
 
 static void skbq_pageset_get_tx_qs(struct morse *mors, struct morse_skbq **qs, int *num_qs)
@@ -131,7 +100,7 @@ static struct morse_skbq *skbq_pageset_get_rx_data_q(struct morse *mors)
 	const int rx_data_queue = 0;
 
 	return (mors->chip_if && mors->chip_if->from_chip_pageset) ?
-		&mors->chip_if->from_chip_pageset->data_qs[rx_data_queue] : NULL;
+	    &mors->chip_if->from_chip_pageset->data_qs[rx_data_queue] : NULL;
 }
 
 static int morse_pageset_get_rx_buffered_count(struct morse *mors)
@@ -146,13 +115,12 @@ static int morse_pageset_get_rx_buffered_count(struct morse *mors)
 
 const struct chip_if_ops morse_pageset_hw_ops = {
 	.init = morse_pager_hw_pagesets_init,
+	.hw_restarted = morse_pager_hw_pagesets_init,
 	.flush_tx_data = morse_pager_hw_pagesets_flush_tx_data,
-	.skbq_get_tx_status_pending_count =
-		morse_pagesets_get_tx_status_pending_count,
+	.skbq_get_tx_status_pending_count = morse_pagesets_get_tx_status_pending_count,
 	.skbq_get_tx_buffered_count = morse_pagesets_get_tx_buffered_count,
 	.finish = morse_pager_hw_pagesets_finish,
 	.skbq_get_tx_qs = skbq_pageset_get_tx_qs,
-	.skbq_close = skbq_pageset_close,
 	.skbq_bcn_tc_q = skbq_pageset_bcn_tc_q,
 	.skbq_mgmt_tc_q = skbq_pageset_mgmt_tc_q,
 	.skbq_cmd_tc_q = skbq_pageset_cmd_tc_q,
@@ -163,12 +131,10 @@ const struct chip_if_ops morse_pageset_hw_ops = {
 const struct chip_if_ops morse_pageset_sw_ops = {
 	.init = morse_pager_sw_pagesets_init,
 	.flush_tx_data = morse_pager_sw_pagesets_flush_tx_data,
-	.skbq_get_tx_status_pending_count =
-		morse_pagesets_get_tx_status_pending_count,
+	.skbq_get_tx_status_pending_count = morse_pagesets_get_tx_status_pending_count,
 	.skbq_get_tx_buffered_count = morse_pagesets_get_tx_buffered_count,
 	.finish = morse_pager_sw_pagesets_finish,
 	.skbq_get_tx_qs = skbq_pageset_get_tx_qs,
-	.skbq_close = skbq_pageset_close,
 	.skbq_bcn_tc_q = skbq_pageset_bcn_tc_q,
 	.skbq_mgmt_tc_q = skbq_pageset_mgmt_tc_q,
 	.skbq_cmd_tc_q = skbq_pageset_cmd_tc_q,
@@ -182,9 +148,9 @@ static bool morse_pageset_page_is_cached(struct morse_pageset *pageset, struct m
 	int n_pages;
 	struct morse_page pages[CACHED_PAGES_MAX];
 
-	BUG_ON(CMD_RSVED_PAGES_MAX > CACHED_PAGES_MAX);
-	MORSE_WARN_ON(pageset == NULL || page == NULL);
-	if (pageset == NULL || page == NULL)
+	BUILD_BUG_ON(CMD_RSVED_PAGES_MAX > CACHED_PAGES_MAX);
+	MORSE_WARN_ON(FEATURE_ID_PAGER, !pageset || !page);
+	if (!pageset || !page)
 		return false;
 
 	n_pages = kfifo_out_peek(&pageset->reserved_pages, pages, CACHED_PAGES_MAX);
@@ -202,15 +168,21 @@ static bool morse_pageset_page_is_cached(struct morse_pageset *pageset, struct m
 	return false;
 }
 
-static void morse_pageset_page_return_handler_no_lock(struct morse_pageset *pageset)
+static void morse_pageset_to_chip_return_handler_no_lock(struct morse *mors)
 {
+	struct morse_pageset *pageset = mors->chip_if->to_chip_pageset;
 	struct morse_pager *pager = pageset->return_pager;
 	struct morse_page page;
 	int ret;
 	bool pager_empty = false;
-	bool page_popped = false;
+	unsigned int popped = 0;
+	/* Continue to pop until either the pager is exhausted or more than
+	 * double the amount of possible cache entries have been popped.
+	 * (to max bound this loop in the event of hardware failure)
+	 */
+	unsigned int max_expected_pops = kfifo_size(&pageset->cached_pages) * 2;
 
-	MORSE_WARN_ON(!is_pageset_locked(pageset));
+	MORSE_WARN_ON(FEATURE_ID_PAGER, !is_pageset_locked(pageset));
 
 	while (kfifo_len(&pageset->reserved_pages) < CMD_RSVED_PAGES_MAX) {
 		if (pager->ops->pop(pager, &page)) {
@@ -218,49 +190,51 @@ static void morse_pageset_page_return_handler_no_lock(struct morse_pageset *page
 			break;
 		}
 
-		page_popped = true;
+		popped++;
 		if (morse_pageset_page_is_cached(pageset, &page))
 			continue;
 
 		ret = kfifo_put(&pageset->reserved_pages, page);
-		WARN_ON(!ret);
+		MORSE_WARN_ON(FEATURE_ID_PAGER, !ret);
 	}
 
 	if (pager_empty)
 		goto exit;
 
-	while (kfifo_len(&pageset->cached_pages) < CACHED_PAGES_MAX) {
+	while (popped < max_expected_pops) {
 		if (pager->ops->pop(pager, &page))
 			break;
 
-		page_popped = true;
+		popped++;
 		if (morse_pageset_page_is_cached(pageset, &page))
 			continue;
 
 		ret = kfifo_put(&pageset->cached_pages, page);
-		WARN_ON(!ret);
+		MORSE_WARN_ON(FEATURE_ID_PAGER, !ret);
 	}
 
+	MORSE_WARN_ON(FEATURE_ID_PAGER, popped >= max_expected_pops);
+
 exit:
-	if (page_popped)
+	if (popped)
 		pager->ops->notify(pager);
 }
 
-static void morse_pageset_page_return_handler(struct morse_pageset *pageset, bool have_lock)
+static void morse_pageset_to_chip_return_handler(struct morse *mors, bool have_lock)
 {
-	struct morse *mors = pageset->mors;
+	struct morse_pageset *pageset = mors->chip_if->to_chip_pageset;
 
 	if (!have_lock) {
 		int ret = 0;
 
 		ret = pageset_lock(pageset);
 		if (ret) {
-			morse_dbg(mors, "%s pageset lock failed %d\n", __func__, ret);
+			MORSE_DBG(mors, "%s pageset lock failed %d\n", __func__, ret);
 			return;
 		}
 	}
 
-	morse_pageset_page_return_handler_no_lock(mors->chip_if->to_chip_pageset);
+	morse_pageset_to_chip_return_handler_no_lock(mors);
 
 	if (!have_lock)
 		pageset_unlock(pageset);
@@ -279,15 +253,15 @@ static void morse_pageset_bcn_loss_monitor(struct morse *mors)
 {
 	if (bcn_page_fail > BCN_LOSS_THRESHOLD) {
 		mors->debug.page_stats.excessive_bcn_loss++;
-		morse_warn(mors, "%s failed to send %d of %d beacons\n",
-				__func__, bcn_page_fail, bcn_page_get);
+		MORSE_WARN(mors, "%s failed to send %d of %d beacons\n",
+			   __func__, bcn_page_fail, bcn_page_get);
 	}
 	bcn_page_get = 0;
 	bcn_page_fail = 0;
 }
 
-static bool morse_pageset_rsved_page_is_avail(struct morse_pageset *pageset, uint8_t channel,
-						bool have_lock)
+static bool morse_pageset_rsved_page_is_avail(struct morse_pageset *pageset, u8 channel,
+					      bool have_lock)
 {
 	struct morse *mors = pageset->mors;
 
@@ -300,7 +274,7 @@ static bool morse_pageset_rsved_page_is_avail(struct morse_pageset *pageset, uin
 		if (kfifo_len(&pageset->reserved_pages) <= 1) {
 			bcn_page_fail++;
 			mors->debug.page_stats.bcn_no_page++;
-			morse_dbg(mors, "%s no page available for beacon\n", __func__);
+			MORSE_DBG(mors, "%s no page available for beacon\n", __func__);
 			return false;
 		}
 		return true;
@@ -311,15 +285,15 @@ static bool morse_pageset_rsved_page_is_avail(struct morse_pageset *pageset, uin
 		 * response, so check again if it's not already available.
 		 */
 		if (kfifo_is_empty(&pageset->reserved_pages)) {
-			morse_pageset_page_return_handler(mors->chip_if->to_chip_pageset, have_lock);
+			morse_pageset_to_chip_return_handler(mors, have_lock);
 			if (kfifo_is_empty(&pageset->reserved_pages)) {
 				mors->debug.page_stats.cmd_no_page++;
-				morse_err(mors, "%s unexpected command page exhaustion\n",
-						__func__);
+				MORSE_ERR(mors, "%s unexpected command page exhaustion\n",
+					  __func__);
 			} else {
 				mors->debug.page_stats.cmd_rsv_page_retry++;
-				morse_dbg(mors, "%s got command page on second attempt\n",
-						__func__);
+				MORSE_DBG(mors, "%s got command page on second attempt\n",
+					  __func__);
 			}
 		}
 		return (kfifo_len(&pageset->reserved_pages) > 0);
@@ -328,19 +302,20 @@ static bool morse_pageset_rsved_page_is_avail(struct morse_pageset *pageset, uin
 	return 0;
 }
 
-int morse_pageset_write(struct morse_pageset *pageset,
-			struct sk_buff *skb)
+static int morse_pageset_write(struct morse_pageset *pageset, struct sk_buff *skb)
 {
 	int ret = 0;
 	bool from_rsvd = false;
 	struct morse *mors = pageset->mors;
 	struct morse_pager *populated_pager = pageset->populated_pager;
 	struct morse_page page;
-	struct morse_buff_skb_header *hdr = (struct morse_buff_skb_header *) skb->data;
+	struct morse_buff_skb_header *hdr = (struct morse_buff_skb_header *)skb->data;
+	size_t end_of_skb_pad = (skb->len & 0x03) ? (4 - (unsigned long)(skb->len & 3)) : 0;
+	size_t write_len = skb->len + end_of_skb_pad;
 
 	ret = pageset_lock(pageset);
 	if (ret) {
-		morse_dbg(mors, "%s pageset lock failed %d\n", __func__, ret);
+		MORSE_DBG(mors, "%s pageset lock failed %d\n", __func__, ret);
 		return ret;
 	}
 
@@ -352,24 +327,30 @@ int morse_pageset_write(struct morse_pageset *pageset,
 	}
 
 	if (ret <= 0) {
-		morse_err(mors, "%s no pages available\n", __func__);
+		MORSE_ERR(mors, "%s no pages available\n", __func__);
 		ret = -ENOSPC;
 		goto exit;
 	}
 
-	if (skb->len > page.size_bytes) {
-		morse_err(mors, "%s Data larger than pagesize: [%d:%d]\n",
+	if (write_len > page.size_bytes) {
+		MORSE_ERR(mors, "%s Data larger than pagesize: [%d:%d]\n",
 			  __func__, skb->len, page.size_bytes);
+		ret = -ENOSPC;
+		goto exit;
+	}
+
+	if (write_len > (skb->len + skb_tailroom(skb))) {
+		/* SKB should be big enough to copy from */
+		MORSE_WARN_ON(FEATURE_ID_SKB, 1);
 		ret = -ENOSPC;
 		goto exit;
 	}
 
 	morse_debug_fw_hostif_log_record(mors, true, skb, hdr);
 
-	ret = populated_pager->ops->write_page(populated_pager, &page, 0,
-					       skb->data, skb->len);
+	ret = populated_pager->ops->write_page(populated_pager, &page, 0, skb->data, write_len);
 	if (ret) {
-		morse_err(mors, "%s failed to write page: %d\n", __func__, ret);
+		MORSE_ERR(mors, "%s failed to write page: %d\n", __func__, ret);
 		/* Put the page back into the cache */
 		if (from_rsvd)
 			kfifo_put(&pageset->reserved_pages, page);
@@ -382,8 +363,7 @@ int morse_pageset_write(struct morse_pageset *pageset,
 	/* Put the filled page to send it to the chip */
 	ret = populated_pager->ops->put(populated_pager, &page);
 	if (ret) {
-		morse_err(mors, "%s failed to return page: %d\n",
-			  __func__, ret);
+		MORSE_ERR(mors, "%s failed to return page: %d\n", __func__, ret);
 		/* Return page to avoid page leak.
 		 * Write sync word as 0 so the chip discards it.
 		 * Don't not putting this in the return pager to avoid
@@ -392,7 +372,7 @@ int morse_pageset_write(struct morse_pageset *pageset,
 		 */
 		hdr->sync = 0;
 		populated_pager->ops->write_page(populated_pager, &page, 0,
-						 (const char *) hdr, sizeof(*hdr));
+						 (const char *)hdr, sizeof(*hdr));
 		populated_pager->ops->put(populated_pager, &page);
 		goto exit;
 	}
@@ -403,41 +383,7 @@ exit:
 	return ret;
 }
 
-static bool morse_validate_skb_checksum(u8 *data)
-{
-	struct morse_buff_skb_header *skb_hdr = (struct morse_buff_skb_header *)data;
-	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)(data + sizeof(*skb_hdr));
-	u16 len = le16_to_cpu(skb_hdr->len) + sizeof(*skb_hdr);
-	u32 *data_to_xor = (u32 *)data;
-	u32 header_xor = (le16_to_cpu(skb_hdr->checksum_upper) << 8) | (skb_hdr->checksum_lower);
-	u32 xor = 0;
-	int i;
-
-	/*
-	 * For data frames the calculate the xor for skb header, mac header and ccmp header. For all
-	 * other channel the xor is calculated for the full skb.
-	 */
-	if ((skb_hdr->channel == MORSE_SKB_CHAN_DATA) &&
-		(ieee80211_is_data(hdr->frame_control) || ieee80211_is_data_qos(hdr->frame_control))) {
-		u16 data_len = sizeof(*skb_hdr) + QOS_HDR_SIZE + IEEE80211_CCMP_HDR_LEN;
-
-		len = min(len, data_len);
-		len = ROUND_DOWN_TO_WORD(len);
-	}
-
-	skb_hdr->checksum_upper = 0;
-	skb_hdr->checksum_lower = 0;
-
-	for (i = 0; i < len; i += 4) {
-		xor ^= *data_to_xor;
-		data_to_xor++;
-	}
-	xor = xor & 0x00FFFFFF;
-
-	return xor == header_xor;
-}
-
-int morse_pageset_read(struct morse_pageset *pageset)
+static int morse_pageset_read(struct morse_pageset *pageset)
 {
 	int ret = 0;
 	struct morse *mors = pageset->mors;
@@ -449,13 +395,20 @@ int morse_pageset_read(struct morse_pageset *pageset)
 	struct morse_page page = { .addr = 0, .size_bytes = 0 };
 	struct morse_buff_skb_header *hdr;
 	int skb_len;
-	bool checksum_valid = false;
 	int max_checksum_rounds = 2;
 	int count = 0;
+	bool checksum_valid = !(mors->chip_if->validate_skb_checksum);
 
-	if (kfifo_len(&chip_if->tx_status_addrs) > 0) {
-		/* The pager has been bypassed, take page address from the fifo */
-		ret = kfifo_get(&chip_if->tx_status_addrs, &page.addr);
+	/* Preference CMD responses, then TX statuses from the pager bypass
+	 * locations before processing other RX. We treat these page types as
+	 * 'first-class' citizens.
+	 */
+	if (kfifo_len(&chip_if->bypass.cmd_resp.to_process) > 0) {
+		ret = kfifo_get(&chip_if->bypass.cmd_resp.to_process, &page.addr);
+		WARN_ON(ret == 0);
+		page.size_bytes = populated_pager->page_size_bytes;
+	} else if (kfifo_len(&chip_if->bypass.tx_sts.to_process) > 0) {
+		ret = kfifo_get(&chip_if->bypass.tx_sts.to_process, &page.addr);
 		WARN_ON(ret == 0);
 		page.size_bytes = populated_pager->page_size_bytes;
 	} else {
@@ -479,11 +432,11 @@ int morse_pageset_read(struct morse_pageset *pageset)
 	}
 	skb_put(skb, skb_len);
 
-	ret = populated_pager->ops->read_page(populated_pager, &page, 0,
-		skb->data, skb_len); /* Read page data */
+	/* Read page data */
+	ret = populated_pager->ops->read_page(populated_pager, &page, 0, skb->data, skb_len);
 
 	if (ret) {
-		morse_err(mors, "%s failed to read page: %d\n", __func__, ret);
+		MORSE_ERR(mors, "%s failed to read page: %d\n", __func__, ret);
 		/* Error is considered catastrophic, pass up error to stop
 		 * more page pops.
 		 */
@@ -498,8 +451,8 @@ int morse_pageset_read(struct morse_pageset *pageset)
 	if (hdr->sync != MORSE_SKB_HEADER_SYNC) {
 		bool chip_owned = (hdr->sync == MORSE_SKB_HEADER_CHIP_OWNED_SYNC);
 
-		morse_dbg(mors, "%s sync error:0x%02X page[addr:0x%08x len:%d]\n",
-			__func__, hdr->sync, page.addr, hdr->len);
+		MORSE_DBG(mors, "%s sync error:0x%02X page[addr:0x%08x len:%d]\n",
+			  __func__, hdr->sync, page.addr, hdr->len);
 
 		if (chip_owned) {
 			/* Chip already owns the page, clear page address
@@ -522,34 +475,39 @@ int morse_pageset_read(struct morse_pageset *pageset)
 			break;
 
 		mors->debug.page_stats.invalid_checksum++;
-		/* Read tx status again if the first read is corrupted. There is a tput degradation if
-		 * continue to read pages from the pager.
+		/* Read tx status again if the first read is corrupted. There is a tput degradation
+		 * if continue to read pages from the pager.
 		 */
 		if (hdr->channel != MORSE_SKB_CHAN_TX_STATUS)
 			break;
-
-		ret = populated_pager->ops->read_page(populated_pager, &page, 0, skb->data, skb_len);
+		ret =
+		    populated_pager->ops->read_page(populated_pager, &page, 0, skb->data, skb_len);
 		if (ret)
 			break;
 		count++;
 	}
 
 	if (!checksum_valid) {
-		morse_dbg(mors, "%s: SKB checksum is invalid, page:[a:0x%08x len:%d] hdr:[c:%02X s:%02X]",
-				__func__, page.addr, skb_len, hdr->channel, hdr->sync);
+		MORSE_DBG(mors,
+			  "%s: SKB checksum is invalid, page:[a:0x%08x len:%d] hdr:[c:%02X s:%02X]",
+			  __func__, page.addr, skb_len, hdr->channel, hdr->sync);
+		if (hdr->channel == MORSE_SKB_CHAN_TX_STATUS)
+			mors->debug.page_stats.invalid_tx_status_checksum++;
 		goto exit;
 	}
 
 	/* SW-3875: seems like sdio read can sometimes go wrong and read first 4-bytes word twice,
-	 * overwriting second word (hence, tail will be overwritten with 'sync' byte). Anyway, we
-	 * should not expect tail value to be larger than word alignment (max 3 bytes)
+	 * overwriting second word (hence, offset will be overwritten with 'sync' byte). Anyway, we
+	 * should not expect offset value to be larger than word alignment (max 3 bytes)
 	 */
-	if (hdr->tail > 3) {
-		morse_err(mors, "%s: corrupted skb header tail [tail=%u], hdr.len %d, page addr: 0x%08x\n",
-			  __func__, hdr->tail, hdr->len, page.addr);
+	if (hdr->offset > 3) {
+		MORSE_ERR(mors,
+			  "%s: corrupted skb header offset [offset=%u], hdr.len %d, page addr: 0x%08x\n",
+			  __func__, hdr->offset, hdr->len, page.addr);
 
 		/* Should we actually do that, or just fail the page and go to exit_return_page? */
-		hdr->tail = (hdr->len & 0x03) ? (4 - (unsigned long)(hdr->len & 3)) : 0;
+		hdr->offset = (le16_to_cpu(hdr->len) & 0x03) ?
+			(4 - (unsigned long)(le16_to_cpu(hdr->len) & 3)) : 0;
 	}
 
 	/* Get correct skbq for the data based on the declared channel */
@@ -567,7 +525,7 @@ int morse_pageset_read(struct morse_pageset *pageset)
 		mq = &pageset->cmd_q;
 		break;
 	default:
-		morse_err(mors, "%s: unknown channel %d\n", __func__, hdr->channel);
+		MORSE_ERR(mors, "%s: unknown channel %d\n", __func__, hdr->channel);
 		/* Not considered catastrophic, continue to read pages out of the
 		 * pager.
 		 */
@@ -575,18 +533,21 @@ int morse_pageset_read(struct morse_pageset *pageset)
 		goto exit;
 	}
 
-	BUG_ON(mq == NULL);
+	if (!mq) {
+		MORSE_WARN_ON_ONCE(FEATURE_ID_PAGER, 1);
+		goto exit;
+	}
 
 	/* Read of page can be greater than actual size of data - so trim */
-	skb_len = sizeof(*hdr) + le16_to_cpu(hdr->len) + le16_to_cpu(hdr->tail);
+	skb_len = sizeof(*hdr) + hdr->offset + le16_to_cpu(hdr->len);
 	skb_trim(skb, skb_len);
 
 #ifdef CONFIG_MORSE_IPMON
 	if (hdr->channel == MORSE_SKB_CHAN_DATA) {
-		static uint64_t time_start;
+		static u64 time_start;
 
 		morse_ipmon(&time_start, skb, skb->data + sizeof(*hdr),
-				le16_to_cpu(hdr->len), IPMON_LOC_SERVER_DRV, 0);
+			    le16_to_cpu(hdr->len), IPMON_LOC_SERVER_DRV, 0);
 	}
 #endif
 
@@ -599,7 +560,8 @@ int morse_pageset_read(struct morse_pageset *pageset)
 	queue_work(mors->net_wq, &mq->dispatch_work);
 
 	if (ret) {
-		morse_err(mors, "%s: Failed to insert skb into mq[channel:%d]\n", __func__, hdr->channel);
+		MORSE_ERR(mors, "%s: Failed to insert skb into mq[channel:%d]\n", __func__,
+			  hdr->channel);
 
 		/* Considered catastrophic, return error code to stop page pop
 		 * operations and more data getting lost.
@@ -614,14 +576,14 @@ int morse_pageset_read(struct morse_pageset *pageset)
 	skb = NULL;
 
 exit:
-	/* If the SKB did not successfully make it into an MQ, it must be free'd */
+	/* If the SKB did not successfully make it into an MQ, it must be freed */
 	dev_kfree_skb(skb);
 
 	if (page.addr) {
 		/* Put the emptied page to send it back to the chip */
 		ret = return_pager->ops->put(return_pager, &page);
 		if (ret)
-			morse_err(mors, "%s: return page failed: %d\n", __func__, ret);
+			MORSE_ERR(mors, "%s: return page failed: %d\n", __func__, ret);
 	}
 
 	return ret;
@@ -635,26 +597,25 @@ exit:
  */
 static int morse_pageset_num_pages(struct morse_pageset *pageset, struct sk_buff *skb)
 {
-	struct morse_buff_skb_header *hdr = (struct morse_buff_skb_header *) skb->data;
+	struct morse_buff_skb_header *hdr = (struct morse_buff_skb_header *)skb->data;
 	int num_pages = 0;
 
 	if (hdr->channel == MORSE_SKB_CHAN_COMMAND) {
 		num_pages = min(CMD_RSVED_CMD_PAGES_MAX,
-			(int) kfifo_len(&pageset->reserved_pages) +
-			(int) kfifo_len(&pageset->cached_pages));
+				(int)kfifo_len(&pageset->reserved_pages) +
+				(int)kfifo_len(&pageset->cached_pages));
 	} else {
 		if (morse_pageset_rsved_page_is_avail(pageset, hdr->channel, false))
 			num_pages = (CMD_RSVED_PAGES_MAX - CMD_RSVED_CMD_PAGES_MAX);
 
 		num_pages = min(MAX_PAGES_PER_TX_TXN,
-			num_pages + (int) kfifo_len(&pageset->cached_pages));
+				num_pages + (int)kfifo_len(&pageset->cached_pages));
 	}
 
 	return num_pages;
 }
 
-static void morse_pageset_tx(struct morse_pageset *pageset,
-			     struct morse_skbq *mq)
+static void morse_pageset_tx(struct morse_pageset *pageset, struct morse_skbq *mq)
 {
 	int ret = 0;
 	int num_pages;
@@ -680,9 +641,12 @@ static void morse_pageset_tx(struct morse_pageset *pageset,
 	__skb_queue_head_init(&skbq_sent);
 	__skb_queue_head_init(&skbq_failed);
 
-	/* Make sure any timed-out cmd is purged. */
 	if (mq == &pageset->cmd_q)
+		/* Purge timed-out commands (this should not happen) */
 		morse_skbq_purge(mq, &mq->pending);
+	else if (mq == &pageset->mgmt_q && mq->skbq.qlen > 0)
+		/* Purge old mgmt frames that have not been sent due to congestion */
+		morse_skbq_purge_aged(mors, mq);
 
 	if (num_pages > 0)
 		num_items = morse_skbq_deq_num_items(mq, &skbq_to_send, num_pages);
@@ -692,11 +656,11 @@ static void morse_pageset_tx(struct morse_pageset *pageset,
 			ret = morse_pageset_write(pageset, pfirst);
 		} else {
 			mors->debug.page_stats.no_page++;
-			morse_err(mors, "%s no pages available\n", __func__);
+			MORSE_ERR(mors, "%s no pages available\n", __func__);
 			ret = -ENOSPC;
 		}
 		if (ret == 0) {
-			hdr = (struct morse_buff_skb_header *) pfirst->data;
+			hdr = (struct morse_buff_skb_header *)pfirst->data;
 			switch (hdr->channel) {
 			case MORSE_SKB_CHAN_COMMAND:
 				mors->debug.page_stats.cmd_tx++;
@@ -722,8 +686,8 @@ static void morse_pageset_tx(struct morse_pageset *pageset,
 
 	if (skbq_failed.qlen > 0) {
 		mors->debug.page_stats.write_fail += skbq_failed.qlen;
-		morse_err(mors, "%s could not write %d pkts - rc=%d items=%d pages=%d",
-			__func__, skbq_failed.qlen, ret, num_items, num_pages);
+		MORSE_ERR(mors, "%s could not write %d pkts - rc=%d items=%d pages=%d",
+			  __func__, skbq_failed.qlen, ret, num_items, num_pages);
 		morse_skbq_purge(NULL, &skbq_failed);
 	}
 
@@ -760,11 +724,10 @@ static bool morse_pageset_tx_data_handler(struct morse_pageset *pageset)
 	 */
 	morse_skbq_may_wake_tx_queues(mors);
 	if (mors->custom_configs.enable_airtime_fairness &&
-		!test_bit(MORSE_STATE_FLAG_DATA_QS_STOPPED, &mors->state_flags))
+	    !test_bit(MORSE_STATE_FLAG_DATA_QS_STOPPED, &mors->state_flags))
 		tasklet_schedule(&mors->tasklet_txq);
 
-	return (count > 0) &&
-		morse_is_data_tx_allowed(mors);
+	return (count > 0) && morse_is_data_tx_allowed(mors);
 }
 
 /* Returns true if there are commands waiting to be sent */
@@ -795,14 +758,35 @@ static bool morse_pageset_tx_mgmt_handler(struct morse_pageset *pageset)
 	return (morse_skbq_count(mgmt_q) > 0);
 }
 
+/**
+ * morse_is_beacon_request_interrupt_set() -  Checks if beacon request interrupt
+ * bit is set.
+ *
+ * @mors: morse chip struct
+ *
+ * Return: true if beacon request interrupt bit is set.
+ */
+static inline bool morse_is_beacon_request_interrupt_set(struct morse *mors)
+{
+	u32 status1 = 0;
+
+	morse_reg32_read(mors, MORSE_REG_INT1_STS(mors), &status1);
+	if (status1 & MORSE_INT_BEACON_VIF_MASK_ALL)
+		return true;
+
+	return false;
+}
+
 /* Returns true if there are populated RX pages left in the device */
-static bool morse_pageset_rx_handler(struct morse_pageset *pageset)
+static bool morse_pageset_rx_handler(struct morse_pageset *pageset,
+	bool *is_beacon_pending)
 {
 	int ret = 0;
 	int count = 0;
 	bool return_notify_req = false;
+	bool do_beacon_irq_check = is_beacon_pending;
 
-	MORSE_WARN_ON(is_pageset_locked(pageset));
+	MORSE_WARN_ON(FEATURE_ID_PAGER, is_pageset_locked(pageset));
 
 	/* Read as many pages out as are available up to the RX limit */
 	do {
@@ -812,17 +796,27 @@ static bool morse_pageset_rx_handler(struct morse_pageset *pageset)
 		if ((count % PAGE_RETURN_NOTIFY_INT) == 0) {
 			pageset->return_pager->ops->notify(pageset->return_pager);
 			return_notify_req = false;
+
+			if (do_beacon_irq_check &&
+			    (morse_is_beacon_request_interrupt_set(pageset->mors))) {
+				*is_beacon_pending = true;
+				break;
+			}
 		}
 	} while ((count < MAX_PAGES_PER_RX_TXN) && (ret == 0));
 
-	WARN_ON(kfifo_len(&pageset->mors->chip_if->tx_status_addrs) > 0);
+	MORSE_WARN_ON(FEATURE_ID_PAGER,
+		      kfifo_len(&pageset->mors->chip_if->bypass.tx_sts.to_process) > 0);
+	MORSE_WARN_ON(FEATURE_ID_PAGER,
+		      kfifo_len(&pageset->mors->chip_if->bypass.cmd_resp.to_process) > 0);
 
 	if (return_notify_req)
 		pageset->return_pager->ops->notify(pageset->return_pager);
 
 	pageset->populated_pager->ops->notify(pageset->populated_pager);
 
-	if (ret == -ENOMEM || count == MAX_PAGES_PER_RX_TXN)
+	if (ret == -ENOMEM || count == MAX_PAGES_PER_RX_TXN ||
+	    (do_beacon_irq_check && *is_beacon_pending))
 		return true;
 	else
 		return false;
@@ -835,9 +829,7 @@ void morse_pagesets_stale_tx_work(struct work_struct *work)
 	struct morse *mors = container_of(work, struct morse, tx_stale_work);
 	struct morse_pageset *tx_pageset;
 
-	if (!mors->chip_if ||
-			!mors->chip_if->to_chip_pageset ||
-			!mors->stale_status.enabled)
+	if (!mors->chip_if || !mors->chip_if->to_chip_pageset || !mors->stale_status.enabled)
 		return;
 
 	tx_pageset = mors->chip_if->to_chip_pageset;
@@ -848,11 +840,10 @@ void morse_pagesets_stale_tx_work(struct work_struct *work)
 		flushed += morse_skbq_check_for_stale_tx(mors, &tx_pageset->data_qs[i]);
 
 	if (flushed) {
-		morse_dbg(mors, "%s: Flushed %d stale TX SKBs\n", __func__, flushed);
+		MORSE_DBG(mors, "%s: Flushed %d stale TX SKBs\n", __func__, flushed);
 
 		if (mors->ps.enable &&
-			!mors->ps.suspended &&
-			(morse_pagesets_get_tx_buffered_count(mors) == 0)) {
+		    !mors->ps.suspended && (morse_pagesets_get_tx_buffered_count(mors) == 0)) {
 			/* Evaluate ps to check if it was gated on a stale tx status */
 			queue_delayed_work(mors->chip_wq, &mors->ps.delayed_eval_work, 0);
 		}
@@ -862,34 +853,53 @@ void morse_pagesets_stale_tx_work(struct work_struct *work)
 void morse_pagesets_work(struct work_struct *work)
 {
 	struct morse *mors = container_of(work,
-					struct morse, chip_if_work);
+					  struct morse, chip_if_work);
 	int ps_bus_timeout_ms = 0;
+	unsigned long flags_on_entry = mors->chip_if->event_flags;
 	unsigned long *flags = &mors->chip_if->event_flags;
+	int rx_buffered_on_entry = morse_pageset_get_rx_buffered_count(mors);
+	bool is_beacon_pending = false;
 
-	if (!(mors->chip_if->event_flags))
+	if (!flags_on_entry)
+		return;
+
+	/* Don't attempt to interact with device once it becomes unresponsive */
+	if (test_bit(MORSE_STATE_FLAG_CHIP_UNRESPONSIVE, &mors->state_flags))
 		return;
 
 	/* Disable power save in case it is running */
 	morse_ps_disable(mors);
 	morse_claim_bus(mors);
 
+	/* Tx beacons first */
+	if (test_and_clear_bit(MORSE_TX_BEACON_PEND, flags)) {
+		if (morse_pageset_tx_beacon_handler(mors->chip_if->to_chip_pageset))
+			set_bit(MORSE_TX_BEACON_PEND, flags);
+	}
+
 	/* Handle any populated RX pages from chip first to
 	 * avoid dropping pkts due to full on-chip buffers.
 	 * Check if all pages were removed, set event flags if not.
 	 */
 	if (test_and_clear_bit(MORSE_RX_PEND, flags)) {
-		int buffered = morse_pageset_get_rx_buffered_count(mors);
-
-		if (morse_pageset_rx_handler(mors->chip_if->from_chip_pageset))
+		/* Check for beacon requests from target if AP interface exists */
+		if (morse_pageset_rx_handler(mors->chip_if->from_chip_pageset,
+				mors->num_of_ap_interfaces > 0 ? &is_beacon_pending : NULL))
 			set_bit(MORSE_RX_PEND, flags);
 
-		if (morse_pageset_get_rx_buffered_count(mors) > buffered)
-			ps_bus_timeout_ms = max(ps_bus_timeout_ms, NETWORK_BUS_TIMEOUT_MS);
+		if (is_beacon_pending) {
+			mors->beacon_queued = false;
+			morse_release_bus(mors);
+			wait_event_interruptible_timeout(mors->beacon_tasklet_waitq,
+				mors->beacon_queued,
+				msecs_to_jiffies(BEACON_TASKLET_WAITQ_TIMEOUT));
+			morse_claim_bus(mors);
+		}
 	}
 
 	/* Handle any free TX pages being returned so caches are refilled */
 	if (test_and_clear_bit(MORSE_PAGE_RETURN_PEND, flags))
-		morse_pageset_page_return_handler(mors->chip_if->to_chip_pageset, false);
+		morse_pageset_to_chip_return_handler(mors, false);
 
 	/* TX any commands before anything else */
 	if (test_and_clear_bit(MORSE_TX_COMMAND_PEND, flags)) {
@@ -903,9 +913,14 @@ void morse_pagesets_work(struct work_struct *work)
 			set_bit(MORSE_TX_BEACON_PEND, flags);
 	}
 
+	/* Process Rx buffers again if rx pages processing is stopped for any pending beacon */
+	if (test_and_clear_bit(MORSE_RX_PEND, flags) && is_beacon_pending) {
+		if (morse_pageset_rx_handler(mors->chip_if->from_chip_pageset, NULL))
+			set_bit(MORSE_RX_PEND, flags);
+	}
+
 	/* TX mgmt before considering data */
 	if (test_and_clear_bit(MORSE_TX_MGMT_PEND, flags)) {
-		ps_bus_timeout_ms = max(ps_bus_timeout_ms, NETWORK_BUS_TIMEOUT_MS);
 		if (morse_pageset_tx_mgmt_handler(mors->chip_if->to_chip_pageset))
 			set_bit(MORSE_TX_MGMT_PEND, flags);
 	}
@@ -913,27 +928,38 @@ void morse_pagesets_work(struct work_struct *work)
 	/* Pause TX data Qs */
 	if (test_and_clear_bit(MORSE_DATA_TRAFFIC_PAUSE_PEND, flags)) {
 		if (test_and_clear_bit(MORSE_DATA_TRAFFIC_RESUME_PEND, flags))
-			morse_err_ratelimited(mors,
-				"Latency to handle traffic pause is too great\n");
-
-		morse_skbq_data_traffic_pause(mors);
+			MORSE_ERR_RATELIMITED(mors,
+					      "Latency to handle traffic pause is too great\n");
+		else
+			morse_skbq_data_traffic_pause(mors);
 	}
 
 	/* Resume TX data Qs  */
 	if (test_and_clear_bit(MORSE_DATA_TRAFFIC_RESUME_PEND, flags)) {
 		if (test_bit(MORSE_DATA_TRAFFIC_PAUSE_PEND, flags))
-			morse_err_ratelimited(mors,
-				"Latency to handle traffic resume is too great\n");
+			MORSE_ERR_RATELIMITED(mors,
+					      "Latency to handle traffic resume is too great\n");
 
 		morse_skbq_data_traffic_resume(mors);
 	}
 
 	/* Finally TX any data */
 	if (test_and_clear_bit(MORSE_TX_DATA_PEND, flags)) {
-		ps_bus_timeout_ms = max(ps_bus_timeout_ms, NETWORK_BUS_TIMEOUT_MS);
 		if (morse_pageset_tx_data_handler(mors->chip_if->to_chip_pageset))
 			set_bit(MORSE_TX_DATA_PEND, flags);
 	}
+
+	/* Calculate timeout to disable the shared bus with the chip. For any TX that was
+	 * pushed down, or non-CMD RX that came up from the chip - increase the timeout as
+	 * 'network activity' was seen.
+	 */
+	if (test_bit(MORSE_TX_DATA_PEND, &flags_on_entry) ||
+	    test_bit(MORSE_TX_MGMT_PEND, &flags_on_entry) ||
+	    morse_pageset_get_rx_buffered_count(mors) > rx_buffered_on_entry)
+		ps_bus_timeout_ms = max(ps_bus_timeout_ms, morse_network_bus_timeout(mors));
+
+	if (test_and_clear_bit(MORSE_UPDATE_HW_CLOCK_REFERENCE, flags))
+		morse_hw_clock_update(mors);
 
 	if (ps_bus_timeout_ms)
 		morse_ps_bus_activity(mors, ps_bus_timeout_ms);
@@ -954,15 +980,13 @@ void morse_pagesets_work(struct work_struct *work)
 		queue_work(mors->chip_wq, &mors->chip_if_work);
 }
 
-void morse_pageset_show(struct morse *mors, struct morse_pageset *pageset,
-			struct seq_file *file)
+void morse_pageset_show(struct morse *mors, struct morse_pageset *pageset, struct seq_file *file)
 {
 	int i;
 
 	seq_printf(file, "flags:0x%01x reserved=%d cached=%d\n",
-		pageset->flags,
-		kfifo_len(&pageset->reserved_pages),
-		kfifo_len(&pageset->cached_pages));
+		   pageset->flags,
+		   kfifo_len(&pageset->reserved_pages), kfifo_len(&pageset->cached_pages));
 
 	morse_pager_show(pageset->mors, pageset->populated_pager, file);
 	morse_pager_show(pageset->mors, pageset->return_pager, file);
@@ -975,10 +999,10 @@ void morse_pageset_show(struct morse *mors, struct morse_pageset *pageset,
 
 int morse_pageset_init(struct morse *mors, struct morse_pageset *pageset,
 		       u8 flags,
-		       struct morse_pager *populated_pager,
-		       struct morse_pager *return_pager)
+		       struct morse_pager *populated_pager, struct morse_pager *return_pager)
 {
 	int i;
+	u16 chip_if_direction_flag;
 
 	pageset->mors = mors;
 	pageset->flags = flags;
@@ -988,32 +1012,37 @@ int morse_pageset_init(struct morse *mors, struct morse_pageset *pageset,
 
 	INIT_KFIFO(pageset->reserved_pages);
 	INIT_KFIFO(pageset->cached_pages);
+
+	chip_if_direction_flag = pageset->flags & MORSE_PAGER_FLAGS_DIR_TO_HOST ?
+				 MORSE_CHIP_IF_FLAGS_DIR_TO_HOST :
+				 MORSE_CHIP_IF_FLAGS_DIR_TO_CHIP;
+
 	if (pageset->flags & MORSE_CHIP_IF_FLAGS_DATA) {
 		morse_skbq_init(mors,
-						pageset->flags & MORSE_PAGER_FLAGS_DIR_TO_HOST,
-						&pageset->beacon_q,
-						MORSE_CHIP_IF_FLAGS_DATA);
+				&pageset->beacon_q,
+				MORSE_CHIP_IF_FLAGS_DATA | chip_if_direction_flag);
 
 		morse_skbq_init(mors,
-						pageset->flags & MORSE_PAGER_FLAGS_DIR_TO_HOST,
-						&pageset->mgmt_q,
-						MORSE_CHIP_IF_FLAGS_DATA);
+				&pageset->mgmt_q,
+				MORSE_CHIP_IF_FLAGS_DATA | chip_if_direction_flag);
 
 		for (i = 0; i < ARRAY_SIZE(pageset->data_qs); i++)
 			morse_skbq_init(mors,
-					pageset->flags & MORSE_PAGER_FLAGS_DIR_TO_HOST,
 					&pageset->data_qs[i],
-					MORSE_CHIP_IF_FLAGS_DATA);
+					MORSE_CHIP_IF_FLAGS_DATA | chip_if_direction_flag);
 	}
 
 	if (pageset->flags & MORSE_CHIP_IF_FLAGS_COMMAND)
 		morse_skbq_init(mors,
-				pageset->flags & MORSE_PAGER_FLAGS_DIR_TO_HOST,
-				&pageset->cmd_q, MORSE_CHIP_IF_FLAGS_COMMAND);
+				&pageset->cmd_q,
+				MORSE_CHIP_IF_FLAGS_COMMAND | chip_if_direction_flag);
 
 	populated_pager->parent = pageset;
 	return_pager->parent = pageset;
 
+	pageset_trace_init(pageset);
+	pageset_trace_log(populated_pager, PAGESET_TRACE_EVENT_ID_INIT, 0);
+	pageset_trace_log(return_pager, PAGESET_TRACE_EVENT_ID_INIT, 0);
 	return 0;
 }
 
@@ -1039,8 +1068,11 @@ void morse_pageset_flush_tx_data(struct morse_pageset *pageset)
 {
 	int i;
 
-	BUG_ON(!(pageset->flags & (MORSE_CHIP_IF_FLAGS_DATA | MORSE_CHIP_IF_FLAGS_BEACON)));
-	BUG_ON(!(pageset->flags & MORSE_CHIP_IF_FLAGS_DIR_TO_CHIP));
+	if (!(pageset->flags & (MORSE_CHIP_IF_FLAGS_DATA | MORSE_CHIP_IF_FLAGS_BEACON)) ||
+			!(pageset->flags & MORSE_CHIP_IF_FLAGS_DIR_TO_CHIP)) {
+		MORSE_WARN_ON_ONCE(FEATURE_ID_PAGER, 1);
+		return;
+	}
 
 	morse_skbq_tx_flush(&pageset->beacon_q);
 	morse_skbq_tx_flush(&pageset->mgmt_q);
@@ -1058,14 +1090,17 @@ int morse_pagesets_get_tx_status_pending_count(struct morse *mors)
 		return 0;
 
 	tx_pageset = mors->chip_if->to_chip_pageset;
-	BUG_ON(!(tx_pageset->flags & MORSE_CHIP_IF_FLAGS_DIR_TO_CHIP));
+	if (!(tx_pageset->flags & MORSE_CHIP_IF_FLAGS_DIR_TO_CHIP)) {
+		MORSE_WARN_ON_ONCE(FEATURE_ID_PAGER, 1);
+		return 0;
+	}
 
 	count += tx_pageset->beacon_q.pending.qlen;
 	count += tx_pageset->mgmt_q.pending.qlen;
 	count += tx_pageset->cmd_q.pending.qlen;
 
 	for (i = 0; i < ARRAY_SIZE(tx_pageset->data_qs); i++)
-		count +=  tx_pageset->data_qs[i].pending.qlen;
+		count += tx_pageset->data_qs[i].pending.qlen;
 
 	return count;
 }
@@ -1080,7 +1115,10 @@ int morse_pagesets_get_tx_buffered_count(struct morse *mors)
 		return 0;
 
 	tx_pageset = mors->chip_if->to_chip_pageset;
-	BUG_ON(!(tx_pageset->flags & MORSE_CHIP_IF_FLAGS_DIR_TO_CHIP));
+	if (!(tx_pageset->flags & MORSE_CHIP_IF_FLAGS_DIR_TO_CHIP)) {
+		MORSE_WARN_ON_ONCE(FEATURE_ID_PAGER, 1);
+		return 0;
+	}
 
 	count += tx_pageset->beacon_q.skbq.qlen + tx_pageset->beacon_q.pending.qlen;
 	count += tx_pageset->mgmt_q.skbq.qlen + tx_pageset->mgmt_q.pending.qlen;
@@ -1088,7 +1126,7 @@ int morse_pagesets_get_tx_buffered_count(struct morse *mors)
 
 	for (i = 0; i < ARRAY_SIZE(tx_pageset->data_qs); i++)
 		count += morse_skbq_count_tx_ready(&tx_pageset->data_qs[i]) +
-			tx_pageset->data_qs[i].pending.qlen;
+		    tx_pageset->data_qs[i].pending.qlen;
 
 	return count;
 }

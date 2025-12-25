@@ -4,6 +4,8 @@
 /*
  * Copyright 2021 Morse Micro
  *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ *
  */
 
 #include <linux/types.h>
@@ -40,23 +42,27 @@
  *                              powersave mode.
  * @MORSE_TX_STATUS_DUTY_CYCLE_CANT_SEND: This frame couldn't be sent due to
  *                                        duty cycle restrictions.
+ * @MORSE_TX_CONF_HAS_PV1_BPN_IN_BODY: The frame contains a PV1 BPN for TX CCMP derivation
+ * @MORSE_TX_CONF_FLAGS_SEND_AFTER_DTIM: Do not send until after the next DTIM beacon
  *
  * NOTE: Because morse_skb_tx_rx_info is treated as a union the following
  *       bit fields cannot overlap.
  */
 enum morse_tx_status_and_conf_flags {
-	MORSE_TX_STATUS_FLAGS_NO_ACK      = BIT(0),
-	MORSE_TX_STATUS_FLAGS_NO_REPORT   = BIT(1),
-	MORSE_TX_CONF_FLAGS_CTL_AMPDU     = BIT(2),
-	MORSE_TX_CONF_FLAGS_HW_ENCRYPT    = BIT(3),
-	MORSE_TX_CONF_FLAGS_VIF_ID        =
-		(BIT(4) | BIT(5) | BIT(6) | BIT(7) | BIT(8) | BIT(9) | BIT(10) | BIT(11)),
-	MORSE_TX_CONF_FLAGS_KEY_IDX       = (BIT(12) | BIT(13) | BIT(14)),
+	MORSE_TX_STATUS_FLAGS_NO_ACK = BIT(0),
+	MORSE_TX_STATUS_FLAGS_NO_REPORT = BIT(1),
+	MORSE_TX_CONF_FLAGS_CTL_AMPDU = BIT(2),
+	MORSE_TX_CONF_FLAGS_HW_ENCRYPT = BIT(3),
+	MORSE_TX_CONF_FLAGS_VIF_ID =
+	    (BIT(4) | BIT(5) | BIT(6) | BIT(7) | BIT(8) | BIT(9) | BIT(10) | BIT(11)),
+	MORSE_TX_CONF_FLAGS_KEY_IDX = (BIT(12) | BIT(13) | BIT(14)),
 	MORSE_TX_STATUS_FLAGS_PS_FILTERED = (BIT(15)),
-	MORSE_TX_CONF_IGNORE_TWT          = (BIT(16)),
-	MORSE_TX_STATUS_PAGE_INVALID      = (BIT(17)),
-	MORSE_TX_CONF_NO_PS_BUFFER        = (BIT(18)),
+	MORSE_TX_CONF_IGNORE_TWT = (BIT(16)),
+	MORSE_TX_STATUS_PAGE_INVALID = (BIT(17)),
+	MORSE_TX_CONF_NO_PS_BUFFER = (BIT(18)),
 	MORSE_TX_STATUS_DUTY_CYCLE_CANT_SEND = (BIT(19)),
+	MORSE_TX_CONF_HAS_PV1_BPN_IN_BODY = (BIT(21)),
+	MORSE_TX_CONF_FLAGS_SEND_AFTER_DTIM = (BIT(22)),
 	MORSE_TX_CONF_FLAGS_IMMEDIATE_REPORT = (BIT(31))
 };
 
@@ -83,24 +89,27 @@ enum morse_tx_status_and_conf_flags {
  * @MORSE_RX_STATUS_FLAGS_UPLINK: This frame had an uplink indication
  * @MORSE_RX_STATUS_FLAGS_RI: Response Indication Value Bits 9-10
  * @MORSE_RX_STATUS_FLAGS_NDP_TYPE: NDP type
+ * @MORSE_RX_STATUS_FLAGS_CRC_ERROR: The frame's MAC CRC was invalid
  */
 enum morse_rx_status_flags {
-	MORSE_RX_STATUS_FLAGS_ERROR         = BIT(0),
-	MORSE_RX_STATUS_FLAGS_DECRYPTED     = BIT(1),
-	MORSE_RX_STATUS_FLAGS_FCS_INCLUDED  = BIT(2),
-	MORSE_RX_STATUS_FLAGS_EOF           = BIT(3),
-	MORSE_RX_STATUS_FLAGS_AMPDU         = BIT(4),
-	MORSE_RX_STATUS_FLAGS_NDP           = BIT(7),
-	MORSE_RX_STATUS_FLAGS_UPLINK        = BIT(8),
-	MORSE_RX_STATUS_FLAGS_RI            = (BIT(9) | BIT(10)),
-	MORSE_RX_STATUS_FLAGS_NDP_TYPE      = (BIT(11) | BIT(12) | BIT(13)),
-	MORSE_RX_STATUS_FLAGS_VIF_ID		= GENMASK(24, 17),
+	MORSE_RX_STATUS_FLAGS_ERROR = BIT(0),
+	MORSE_RX_STATUS_FLAGS_DECRYPTED = BIT(1),
+	MORSE_RX_STATUS_FLAGS_FCS_INCLUDED = BIT(2),
+	MORSE_RX_STATUS_FLAGS_EOF = BIT(3),
+	MORSE_RX_STATUS_FLAGS_AMPDU = BIT(4),
+	MORSE_RX_STATUS_FLAGS_NDP = BIT(7),
+	MORSE_RX_STATUS_FLAGS_UPLINK = BIT(8),
+	MORSE_RX_STATUS_FLAGS_RI = (BIT(9) | BIT(10)),
+	MORSE_RX_STATUS_FLAGS_NDP_TYPE = (BIT(11) | BIT(12) | BIT(13)),
+	MORSE_RX_STATUS_FLAGS_CRC_ERROR  =  BIT(14),
+	MORSE_RX_STATUS_FLAGS_VIF_ID = GENMASK(24, 17),
 };
 
 /** Getter and Setter macros for vif id */
 #define	MORSE_RX_STATUS_FLAGS_VIF_ID_MASK	(0xFF)
 #define MORSE_RX_STATUS_FLAGS_VIF_ID_SET(x) (((x) & MORSE_RX_STATUS_FLAGS_VIF_ID_MASK) << 17)
 #define MORSE_RX_STATUS_FLAGS_VIF_ID_GET(x)	(((x) & MORSE_RX_STATUS_FLAGS_VIF_ID) >> 17)
+#define MORSE_RX_STATUS_FLAGS_VIF_ID_CLEAR(x) ((x) & ~(MORSE_RX_STATUS_FLAGS_VIF_ID_MASK << 17))
 
 /** Getter macro for guard interval */
 #define MORSE_RX_STATUS_FLAGS_UPL_IND_GET(x) \
@@ -118,9 +127,13 @@ enum morse_rx_status_flags {
  * @MORSE_SKB_CHAN_DATA: Payload is normal data
  * @MORSE_SKB_CHAN_NDP_FRAMES: Payload is NDP frames (from chip only)
  * @MORSE_SKB_CHAN_DATA_NOACK: Data that does not generate an ack
- *                             (ie command response or tx status)
+ *                             (i.e. command response or tx status)
  * @MORSE_SKB_CHAN_BEACON: Payload is a beacon
  * @MORSE_SKB_CHAN_MGMT: Payload is a management frame
+ * @MORSE_SKB_CHAN_WIPHY: Payload is an 802.3 frame for fullmac firmware
+ * @MORSE_SKB_CHAN_INTERNAL_CRIT_BEACON: Internal channel for timing critical
+ * beacons. These frames will be sent to the chip first, and will be sent on
+ * MORSE_SKB_CHAN_BEACON target.
  * @MORSE_SKB_CHAN_LOOPBACK: Payload should be looped back untouched
  * @MORSE_SKB_CHAN_COMMAND: Payload is a command
  * @MORSE_SKB_CHAN_TX_STATUS: Payload is TX status (from chip only)
@@ -132,6 +145,7 @@ enum morse_skb_channel {
 	MORSE_SKB_CHAN_BEACON = 0x3,
 	MORSE_SKB_CHAN_MGMT = 0x4,
 	MORSE_SKB_CHAN_WIPHY = 0x5,
+	MORSE_SKB_CHAN_INTERNAL_CRIT_BEACON = 0x80,
 	MORSE_SKB_CHAN_LOOPBACK = 0xEE,
 	MORSE_SKB_CHAN_COMMAND = 0xFE,
 	MORSE_SKB_CHAN_TX_STATUS = 0xFF
@@ -164,8 +178,8 @@ struct morse_skb_rate_info {
  * @rates: rates an counts used
  */
 struct morse_skb_tx_status {
-	__le32    flags;
-	__le32    pkt_id;
+	__le32 flags;
+	__le32 pkt_id;
 	u8 tid;
 	/** The MORSE_SKB_CHAN_xxx that the frame being reported on belongs to */
 	u8 channel;
@@ -175,7 +189,7 @@ struct morse_skb_tx_status {
 	 * | tag (6b) | ampdu_len (5b) | success_len (5b) |
 	 * tag: Identifier for this aggregation (wraps frequently)
 	 * ampdu_len: Number of MPDUs in AMPDU as transmitted
-	 * success_len: Number of MPDUs successfuly received
+	 * success_len: Number of MPDUs successfully received
 	 */
 	__le16 ampdu_info;
 	struct morse_skb_rate_info rates[MORSE_SKB_MAX_RATES];
@@ -196,8 +210,8 @@ struct morse_skb_tx_status {
  * @rates: rates an counts to use
  */
 struct morse_skb_tx_info {
-	__le32    flags;
-	__le32    pkt_id;
+	__le32 flags;
+	__le32 pkt_id;
 	u8 tid;
 	u8 tid_params;
 	u8 mmss_params;
@@ -207,7 +221,7 @@ struct morse_skb_tx_info {
 
 /*
  * Bitmap for tid_params in struct morse_skb_tx_info
- * Max reorder buffer size is bound by max MSDUs per A-MPDU. Value is 0-indexed (ie 0b00000 = 1,
+ * Max reorder buffer size is bound by max MSDUs per A-MPDU. Value is 0-indexed (i.e. 0b00000 = 1,
  * 0b11111 = 32). Be sure to add 1 before you use it!
  */
 #define TX_INFO_TID_PARAMS_MAX_REORDER_BUF	0x1f
@@ -233,25 +247,27 @@ struct morse_skb_tx_info {
 /**
  * struct morse_skb_rx_status: RX status feedback
  * @flags: RX flags for this frame
- * @morse_ratecode: The morse rate code at which this MPDU was receieved.
+ * @morse_ratecode: The morse rate code at which this MPDU was received.
  * @rssi: The RSSI of the received frame
- * @freq_mhz: The frequency the frame was received on in MHz
+ * @freq_100khz: The frequency the frame was received on in 100kHz
  * @rx_timestamp_us: When STA or AP, this is the value of the TSF timer.
  *                   In monitor mode this is the value of the chip's local timer
  *                   when the frame was first detected.
  *                   Note: currently TSF is not implemented so
  *                   when STA or AP the chip's local timer is used.
  * @bss_color: The BSS color of the received frame (Valid only for Dot11ah)
+ * @noise_dbm: The most recent noise level measured by the PHY
  */
 struct morse_skb_rx_status {
-	__le32	flags;
+	__le32 flags;
 	morse_rate_code_t morse_ratecode;
-	__le16	rssi;
-	__le16	freq_mhz;
-	u8	bss_color;
+	__le16 rssi;
+	__le16 freq_100khz;
+	u8 bss_color;
+	s8 noise_dbm;
 	/** Padding for word alignment */
-	u8  padding[3];
-	__le64	rx_timestamp_us;
+	u8 padding[2];
+	__le64 rx_timestamp_us;
 } __packed;
 
 /**
@@ -259,11 +275,10 @@ struct morse_skb_rx_status {
  *
  * structure size should be word aligned
  *
- * @sync: synchroniztion byte for verification
+ * @sync: synchronization byte for verification
  * @channel: flags for the skb. Mapping from enum morse_skb_channel
  * @len: length of data section
- * @tail: padding in tail so skb can by word aligned
- * @pad: padding
+ * @offset: padding from end of skb header to start of data, so skb can be aligned on the host
  * @tx_info: TX information
  * @tx_status: TX status feedback
  * @rx_status: RX status feedback
@@ -272,7 +287,7 @@ struct morse_buff_skb_header {
 	u8 sync;
 	u8 channel;
 	__le16 len;
-	u8 tail;
+	u8 offset;
 	u8 checksum_lower;
 	__le16 checksum_upper;
 	union {
@@ -282,4 +297,4 @@ struct morse_buff_skb_header {
 	};
 } __packed;
 
-#endif  /* !_MORSE_SKB_HEADER_H_ */
+#endif /* !_MORSE_SKB_HEADER_H_ */

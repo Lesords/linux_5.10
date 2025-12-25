@@ -2,6 +2,8 @@
 #define _MBSSID_H_
 /*
  * Copyright 2023 Morse Micro
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
 #include <linux/types.h>
@@ -77,17 +79,16 @@ struct mbssid_ie {
 	struct mbssid_subelement sub_elem;
 } __packed;
 
-
 /**
- * morse_mbssid_insert_ie - Insert MBSSID IE of non-transmmitting BSS to the beacon of
+ * morse_mbssid_insert_ie - Insert MBSSID IE of non-transmitting BSS to the beacon of
  *                          transmitting BSS
  *
- * @mors_if:    Transmitting AP iface
+ * @mors_vif:    Transmitting AP iface
  * @mors:       The global Morse structure
  * @ies_mask:   IE mask pointer
  */
-void morse_mbssid_insert_ie(struct morse_vif *mors_if, struct morse *mors,
-			struct dot11ah_ies_mask *ies_mask);
+void morse_mbssid_insert_ie(struct morse_vif *mors_vif, struct morse *mors,
+			    struct dot11ah_ies_mask *ies_mask);
 
 /**
  * morse_mac_get_mbssid_beacon_ies - Saves IEs from beacon of non-transmitting iface
@@ -109,39 +110,35 @@ struct sk_buff *morse_mac_get_mbssid_beacon_ies(struct morse_vif *mors_vif);
  * @ies_mask:       IE mask pointer
  * @vif:            Valid STA vif
  * @hdr_rx_status:  morse RX status buffer
- * @rx_status:      ieee80211 rx status
- * @length_11n:     Beacon len after 11n conversion
  *
  * Return:  0 on success
  */
 int morse_process_beacon_from_mbssid_ie(struct morse *mors, struct sk_buff *skb,
-						struct dot11ah_ies_mask *ies_mask,
-						struct ieee80211_vif *vif,
-						struct morse_skb_rx_status *hdr_rx_status,
-						struct ieee80211_rx_status *rx_status,
-						int length_11n);
+					struct dot11ah_ies_mask *ies_mask,
+					struct ieee80211_vif *vif,
+					const struct morse_skb_rx_status *hdr_rx_status);
 
 /**
  * morse_command_process_bssid_info - Process morsectrl command coming from hostapd to decide
  *                                    which is transmitting and non-transmitting iface.
  *
- * @mors_if:    AP iface
- * @cmd_mbssid: morsectrl command context
+ * @mors_vif:    AP iface
+ * @req_mbssid: morsectrl command context
  *
  * Return:  0 on success, -EFAULT on failure
  */
-int morse_command_process_bssid_info(struct morse_vif *mors_if,
-					struct morse_cmd_mbssid *cmd_mbssid);
+int morse_command_process_bssid_info(struct morse_vif *mors_vif,
+				     struct morse_cmd_req_mbssid *req_mbssid);
 /**
  * morse_mbssid_ie_deinit_bss - Deinitialise MBSSID IE context buffer on this interface.
  *                              Free up beacon skb allocated from mac80211
  *
- * @mors_if:    AP iface
+ * @mors_vif:    AP iface
  * @mors:       The global Morse structure
  *
  * Return:  0 on success, else relevant error
  */
-int morse_mbssid_ie_deinit_bss(struct morse *mors, struct morse_vif *mors_if);
+int morse_mbssid_ie_deinit_bss(struct morse *mors, struct morse_vif *mors_vif);
 
 /**
  * morse_mbssid_ie_enabled - Function to return MBSSID IE support flag value
@@ -151,4 +148,4 @@ int morse_mbssid_ie_deinit_bss(struct morse *mors, struct morse_vif *mors_if);
  * Return:  1 if enabled, 0 otherwise
  */
 bool morse_mbssid_ie_enabled(struct morse *mors);
-#endif  /* !_MBSSID_H_ */
+#endif /* !_MBSSID_H_ */

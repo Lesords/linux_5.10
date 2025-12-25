@@ -4,6 +4,8 @@
 /*
  * Copyright 2017-2022 Morse Micro
  *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ *
  */
 
 #include "morse.h"
@@ -29,4 +31,4 @@ void morse_hw_trace_clear(struct hw_trace *hwt);
 int morse_hw_trace_init(void);
 void morse_hw_trace_deinit(void);
 
-#endif  /* !_MORSE_HW_TRACE_H_ */
+#endif /* !_MORSE_HW_TRACE_H_ */

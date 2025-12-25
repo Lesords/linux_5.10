@@ -1,5 +1,7 @@
 /*
- * Copyright 2017-2022 Morse Micro
+ * Copyright 2017-2023 Morse Micro
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
  *
  */
 
@@ -20,19 +22,18 @@ static enum hrtimer_restart morse_watchdog_fire(struct hrtimer *timer)
 	if (mors->watchdog.ping) {
 		if (!mors->watchdog.paused)
 			mors->watchdog.ping(mors);
-	} else {
-		/* Force a driver reset */
-		if (mors->watchdog.reset)
-			mors->watchdog.reset(mors);
-		else
-			morse_err(mors, "%s: The reset callback is not defined.\n", __func__);
 	}
 
 	/* Get the updated watchdog interval secs */
 	mors->watchdog.interval_secs = morse_mac_get_watchdog_interval_secs();
 
 	interval = ktime_set(mors->watchdog.interval_secs, 0);
+
+#if defined(MAC80211_BACKPORT_VERSION_CODE) && (KERNEL_VERSION(4, 10, 0) > LINUX_VERSION_CODE)
+	hrtimer_forward_now(&mors->watchdog.timer, interval.tv64);
+#else
 	hrtimer_forward_now(&mors->watchdog.timer, interval);
+#endif
 
 	return HRTIMER_RESTART;
 }
@@ -41,7 +42,7 @@ static void watchdog_timer_start(struct morse *mors)
 {
 	ktime_t interval = ktime_set(mors->watchdog.interval_secs, 0);
 
-#if defined(MAC80211_BACKPORT_VERSION_CODE) && (KERNEL_VERSION(4, 10, 0) <= MAC80211_VERSION_CODE)
+#if defined(MAC80211_BACKPORT_VERSION_CODE) && (KERNEL_VERSION(4, 10, 0) > LINUX_VERSION_CODE)
 	hrtimer_start(&mors->watchdog.timer, interval.tv64, HRTIMER_MODE_REL);
 #else
 	hrtimer_start(&mors->watchdog.timer, interval, HRTIMER_MODE_REL);
@@ -55,7 +56,7 @@ int morse_watchdog_start(struct morse *mors)
 	mutex_lock(&mors->watchdog.lock);
 
 	if (!hrtimer_active(&mors->watchdog.timer) && !mors->watchdog.paused) {
-		morse_info(mors, "Starting ...\n");
+		MORSE_INFO(mors, "Starting ...\n");
 		watchdog_timer_start(mors);
 	}
 
@@ -63,8 +64,8 @@ int morse_watchdog_start(struct morse *mors)
 
 	mutex_unlock(&mors->watchdog.lock);
 
-	morse_info(mors, "Started (interval=%ds, consumers=%d) ...\n",
-			mors->watchdog.interval_secs, mors->watchdog.consumers);
+	MORSE_INFO(mors, "Started (interval=%ds, consumers=%d) ...\n",
+		   mors->watchdog.interval_secs, mors->watchdog.consumers);
 
 	return ret;
 }
@@ -100,14 +101,15 @@ int morse_watchdog_stop(struct morse *mors)
 
 	if (hrtimer_active(&mors->watchdog.timer)) {
 		if (--mors->watchdog.consumers > 0) {
-			morse_info(mors, "Ignored because %d consumers are using watchdog\n",
-					mors->watchdog.consumers);
+			MORSE_INFO(mors, "Ignored because %d consumers are using watchdog\n",
+				   mors->watchdog.consumers);
 			ret = 0;
 		}
 
 		hrtimer_cancel(&mors->watchdog.timer);
-	} else
-		morse_info(mors, "Watchdog has been stopped\n");
+	} else {
+		MORSE_INFO(mors, "Watchdog has been stopped\n");
+	}
 
 exit:
 	mutex_unlock(&mors->watchdog.lock);
@@ -133,7 +135,7 @@ int morse_watchdog_pause(struct morse *mors)
 		ret = 0;
 	}
 	mors->watchdog.paused++;
-	morse_info(mors, "Watchdog has been paused\n");
+	MORSE_INFO(mors, "Watchdog has been paused\n");
 
 exit:
 	mutex_unlock(&mors->watchdog.lock);
@@ -152,40 +154,38 @@ int morse_watchdog_resume(struct morse *mors)
 	if (mors->watchdog.paused > 0)
 		mors->watchdog.paused--;
 	else
-		goto exit; /* Nothing to do */
+		goto exit;	/* Nothing to do */
 
 	if (mors->watchdog.paused)
-		goto exit; /* Still some callers that want to keep it paused */
+		goto exit;	/* Still some callers that want to keep it paused */
 
 	if (!hrtimer_active(&mors->watchdog.timer)) {
 		watchdog_timer_start(mors);
 		ret = 0;
 	}
 
-	morse_info(mors, "Watchdog has been resumed\n");
+	MORSE_INFO(mors, "Watchdog has been resumed\n");
 
 exit:
 	mutex_unlock(&mors->watchdog.lock);
 	return ret;
 }
 
-int morse_watchdog_get_interval(struct morse *mors)
+uint morse_watchdog_get_interval(struct morse *mors)
 {
 	return mors->watchdog.interval_secs;
 }
 
-int morse_watchdog_init(struct morse *mors, int interval_secs,
-						watchdog_callback_t ping,
-						watchdog_callback_t reset)
+int morse_watchdog_init(struct morse *mors, uint interval_s,
+						watchdog_callback_t ping)
 {
 	int ret = 0;
 
 	hrtimer_init(&mors->watchdog.timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	mors->watchdog.timer.function = &morse_watchdog_fire;
 
-	mors->watchdog.interval_secs = interval_secs;
+	mors->watchdog.interval_secs = interval_s;
 	mors->watchdog.ping = ping;
-	mors->watchdog.reset = reset;
 	mors->watchdog.consumers = 0;
 	mors->watchdog.paused = 0;
 

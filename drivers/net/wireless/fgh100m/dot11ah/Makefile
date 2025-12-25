@@ -8,11 +8,19 @@ DEBFLAGS = -O2
 endif
 
 # Set 0 to a version number. This is done to match the Linux expectations
-override MORSE_VERSION = "0-rel_1_9_4_2023_Nov_02"
+override MORSE_VERSION = "0-rel_1_16_4_2025_Sep_18"
 
 #ccflags-y += $(DEBFLAGS) -Werror
 ccflags-y += "-DMORSE_VERSION=$(MORSE_VERSION)"
-ccflags-$(CONFIG_MORSE_RC) += "-DCONFIG_MORSE_RC"
+
+ifneq ($(CONFIG_DISABLE_MORSE_RC),y)
+	ccflags-y += "-DCONFIG_MORSE_RC"
+ifeq ($(CONFIG_ANDROID),y)
+	ccflags-y += "-I$(srctree)/$(src)/../mmrc"
+else
+	ccflags-y += "-I$(src)/../mmrc"
+endif
+endif
 
 ifneq ($(CONFIG_BACKPORT_VERSION),)
 # Convert a version string from "vX.Y.Z-stuff" into an integer for comparison with KERNEL_VERSION
@@ -30,7 +38,8 @@ dot11ah-y = main.o \
 	    tim.o \
 	    reg.o \
 	    s1g_ieee80211.o \
-	    s1g_channels.o
+	    s1g_channels.o \
+	    reg_rules.o
 
 SRC := $(shell pwd)
 

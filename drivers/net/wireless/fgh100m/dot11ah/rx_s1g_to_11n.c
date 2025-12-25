@@ -1,5 +1,7 @@
 /*
  * Copyright 2020 Morse Micro
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
 #include <linux/types.h>
@@ -11,6 +13,7 @@
 #include "dot11ah.h"
 #include "tim.h"
 #include "debug.h"
+#include "../debug.h"
 #include "../morse.h"
 #include "../mesh.h"
 #include "../s1g_ies.h"
@@ -29,6 +32,11 @@
 #define CENTER_FREQ_SEG0_IDX center_freq_seg0_idx
 #define CENTER_FREQ_SEG1_IDX center_freq_seg1_idx
 #endif
+
+/* Operating class of 5GHz channel 50. It is not covered by
+ * ieee80211_chandef_to_operating_class function.
+ */
+#define OPERATING_CLASS_OF_5GHZ_CHANNEL_NUM_50 129
 
 /* Hard coded IEs in case they are missing */
 static const struct ieee80211_ht_cap __ht_cap_ie = {
@@ -98,11 +106,11 @@ static const struct ieee80211_wmm_param_ie __wmm_ie = {
 		}, {
 			.aci_aifsn = (0x2 << 4) | 1,
 			.cw = (4 << 4) | 3,
-			.txop_limit = 94
+			.txop_limit = cpu_to_le16(94)
 		}, {
 			.aci_aifsn = (0x3 << 4) | 1,
 			.cw = (3 << 4) | 2,
-			.txop_limit = 47
+			.txop_limit = cpu_to_le16(47)
 		}
 	}
 };
@@ -119,12 +127,13 @@ static const u8  __s1g_supp_rates_ie[] = {
 	0xb0, /* 24.0 Mbps, basic rates for 5Ghz */
 };
 
-/* API's used to insert various 11n information elements (used only in this file) */
+/* APIs used to insert various 11n information elements (used only in this file) */
 
 /* Parses fields from s1g capability field and maps them to ht capability */
 static u8 *morse_dot11_insert_ht_cap_ie(u8 *pos, const struct dot11ah_ies_mask *ies_mask)
 {
 	struct ieee80211_ht_cap ht_cap;
+	u8 s1g_cap3;
 	u8 ampdu_len_exp;
 	u8 ampdu_mss;
 
@@ -134,63 +143,60 @@ static u8 *morse_dot11_insert_ht_cap_ie(u8 *pos, const struct dot11ah_ies_mask *
 	memcpy(&ht_cap, &__ht_cap_ie, sizeof(ht_cap));
 
 	if (ies_mask->ies[WLAN_EID_S1G_CAPABILITIES].ptr) {
-		/* ampdu parameters */
-		ampdu_len_exp = (ies_mask->ies[WLAN_EID_S1G_CAPABILITIES].ptr[5] >> 3) & 0x3;
-		ampdu_mss = (ies_mask->ies[WLAN_EID_S1G_CAPABILITIES].ptr[5] >> 5) & 0x7;
+		/* A-MPDU parameters */
+		s1g_cap3 = ies_mask->ies[WLAN_EID_S1G_CAPABILITIES].ptr[3];
+		ampdu_len_exp = S1G_CAP3_GET_MAX_AMPDU_LEN_EXP(s1g_cap3);
+		ampdu_mss = S1G_CAP3_GET_MIN_AMPDU_START_SPC(s1g_cap3);
 		ht_cap.ampdu_params_info = ampdu_len_exp | (ampdu_mss << 2);
 
-		/* sgi parameters */
+		/* SGI parameters
+		 * If we have any SGI caps, assume we have all.
+		 */
 		if (ies_mask->ies[WLAN_EID_S1G_CAPABILITIES].ptr[0] & (S1G_CAP0_SGI_1MHZ |
 				       S1G_CAP0_SGI_2MHZ |
 				       S1G_CAP0_SGI_4MHZ |
 				       S1G_CAP0_SGI_8MHZ)) {
-			/* If we have any sgi cap, assume we have all */
-			ht_cap.cap_info |= IEEE80211_HT_CAP_SGI_20;
-			ht_cap.cap_info |= IEEE80211_HT_CAP_SGI_40;
+			ht_cap.cap_info |= cpu_to_le16(IEEE80211_HT_CAP_SGI_20);
+			ht_cap.cap_info |= cpu_to_le16(IEEE80211_HT_CAP_SGI_40);
 		}
 	}
 
 	return morse_dot11_insert_ie(pos, (const u8 *)&ht_cap,
 				      WLAN_EID_HT_CAPABILITY, sizeof(ht_cap));
-
 }
 
-static struct s1g_operation_params_expanded morse_dot11_s1g_oper_expand(const u8 *s1g_oper)
+static void morse_dot11_s1g_oper_expand(const u8 *s1g_oper,
+			struct s1g_operation_params_expanded *params)
 {
-	struct s1g_operation_params_expanded params;
+	u8 ch_width_flags = s1g_oper[0];
 
-	if (s1g_oper) {
-		u8 ch_width_flags = s1g_oper[0];
+	params->op_class = s1g_oper[1];
+	params->pri_ch = s1g_oper[2];
+	params->op_ch = s1g_oper[3];
 
-		params.op_class = s1g_oper[1];
-		params.pri_ch = s1g_oper[2];
-		params.op_ch = s1g_oper[3];
-
-		params.use_mcs10 = (ch_width_flags & (1 << 7)) ? false : true;
-		params.primary_2mhz = (ch_width_flags & (1 << 0)) ? false : true;
-		params.upper_1mhz = IEEE80211AH_S1G_OPERATION_GET_PRIM_CHAN_LOC(ch_width_flags);
-		switch ((ch_width_flags & 0x1E) >> 1) {
-		case 0:
-			params.op_bw = 1;
-			break;
-		case 1:
-			params.op_bw = 2;
-			break;
-		case 3:
-			params.op_bw = 4;
-			break;
-		case 7:
-			params.op_bw = 8;
-			break;
-		case 15:
-			params.op_bw = 16;
-			break;
-		default:
-			params.op_bw = 0;
-			break;
-		}
+	params->use_mcs10 = (ch_width_flags & (1 << 7)) ? false : true;
+	params->primary_2mhz = (ch_width_flags & (1 << 0)) ? false : true;
+	params->upper_1mhz = IEEE80211AH_S1G_OPERATION_GET_PRIM_CHAN_LOC(ch_width_flags);
+	switch ((ch_width_flags & 0x1E) >> 1) {
+	case 0:
+		params->op_bw = 1;
+		break;
+	case 1:
+		params->op_bw = 2;
+		break;
+	case 3:
+		params->op_bw = 4;
+		break;
+	case 7:
+		params->op_bw = 8;
+		break;
+	case 15:
+		params->op_bw = 16;
+		break;
+	default:
+		params->op_bw = 0;
+		break;
 	}
-	return params;
 }
 
 static u8 *morse_dot11_insert_vht_cap_ie(u8 *pos, struct dot11ah_ies_mask *ies_mask)
@@ -198,7 +204,7 @@ static u8 *morse_dot11_insert_vht_cap_ie(u8 *pos, struct dot11ah_ies_mask *ies_m
 	struct ieee80211_vht_cap vht_cap;
 	u16 vht_mcs_rx_map = 0;
 	u16 vht_mcs_tx_map = 0;
-	int ii;
+	int i;
 
 	if (ies_mask->ies[WLAN_EID_VHT_CAPABILITY].ptr)
 		return morse_dot11_insert_ie_from_ies_mask(pos, ies_mask, WLAN_EID_VHT_CAPABILITY);
@@ -215,18 +221,15 @@ static u8 *morse_dot11_insert_vht_cap_ie(u8 *pos, struct dot11ah_ies_mask *ies_m
 		u8 s1g_rx_mcs_map = s1g_supp_mcs_nss[0];
 		u8 s1g_tx_mcs_map = (s1g_supp_mcs_nss[2] >> 1) | (s1g_supp_mcs_nss[3] << 7);
 
-		/* sgi parameters */
-		if (s1g_capab_info[0] & (S1G_CAP0_SGI_1MHZ |
-					 S1G_CAP0_SGI_2MHZ |
-					 S1G_CAP0_SGI_4MHZ |
-					 S1G_CAP0_SGI_8MHZ)) {
-			/* If we have any sgi cap, assume we have all */
-			vht_capab_info |= IEEE80211_VHT_CAP_SHORT_GI_80 |
-					  IEEE80211_VHT_CAP_SHORT_GI_160;
+		if ((s1g_capab_info[0] & S1G_CAP0_SUPP_CH_WIDTH) >= S1G_CAP0_SUPP_8MHZ)
+			vht_capab_info |= IEEE80211_VHT_CAP_SUPP_CHAN_WIDTH_160MHZ;
 
-			if (s1g_capab_info[0] & S1G_CAP0_SGI_8MHZ)
-				vht_capab_info |= IEEE80211_VHT_CAP_SUPP_CHAN_WIDTH_160MHZ;
-		}
+		/* sgi parameters */
+		if (s1g_capab_info[0] & S1G_CAP0_SGI_4MHZ)
+			vht_capab_info |= IEEE80211_VHT_CAP_SHORT_GI_80;
+		if (s1g_capab_info[0] & S1G_CAP0_SGI_8MHZ)
+			vht_capab_info |= IEEE80211_VHT_CAP_SHORT_GI_160;
+
 		if (s1g_capab_info[1] & S1G_CAP1_RX_LDPC)
 			vht_capab_info |= IEEE80211_VHT_CAP_RXLDPC;
 		if (s1g_capab_info[1] & S1G_CAP1_TX_STBC)
@@ -240,8 +243,7 @@ static u8 *morse_dot11_insert_vht_cap_ie(u8 *pos, struct dot11ah_ies_mask *ies_m
 			vht_capab_info |= (S1G_CAP1_GET_BFEE_STS(s1g_capab_info[1])
 					   << IEEE80211_VHT_CAP_BEAMFORMEE_STS_SHIFT);
 		} else if (s1g_capab_info[1] & S1G_CAP1_BFEE_STS) {
-			dot11ah_warn_ratelimited(
-				"Beamformee STS set without being SU Beamformee capable");
+			dot11ah_warn_ratelimited("Beamformee STS set without being SU Beamformee capable");
 		}
 		vht_capab_info |= (S1G_CAP2_GET_SOUNDING_DIMENSIONS(s1g_capab_info[2])
 			<< IEEE80211_VHT_CAP_SOUNDING_DIMENSIONS_SHIFT);
@@ -256,19 +258,19 @@ static u8 *morse_dot11_insert_vht_cap_ie(u8 *pos, struct dot11ah_ies_mask *ies_m
 		dot11ah_debug("s1g rx_mcs_map 0x%02x", s1g_rx_mcs_map);
 		dot11ah_debug("s1g tx_mcs_map 0x%02x", s1g_tx_mcs_map);
 
-		for (ii = 0; ii < NL80211_VHT_NSS_MAX; ii++) {
-			if (ii >= 0 && ii < 4) {
+		for (i = 0; i < NL80211_VHT_NSS_MAX; i++) {
+			if (i >= 0 && i < 4) {
 				vht_mcs_rx_map |= s1g_rx_mcs_map &
-					(GENMASK(1, 0) << (S1G_CAP_BITS_PER_MCS_NSS * ii));
+					(GENMASK(1, 0) << (S1G_CAP_BITS_PER_MCS_NSS * i));
 				vht_mcs_tx_map |= s1g_tx_mcs_map &
-					(GENMASK(1, 0) << (S1G_CAP_BITS_PER_MCS_NSS * ii));
+					(GENMASK(1, 0) << (S1G_CAP_BITS_PER_MCS_NSS * i));
 				continue;
 			}
 
 			vht_mcs_rx_map |= (IEEE80211_VHT_MCS_NOT_SUPPORTED <<
-					   (ii * S1G_CAP_BITS_PER_MCS_NSS));
+					   (i * S1G_CAP_BITS_PER_MCS_NSS));
 			vht_mcs_tx_map |= (IEEE80211_VHT_MCS_NOT_SUPPORTED <<
-					   (ii * S1G_CAP_BITS_PER_MCS_NSS));
+					   (i * S1G_CAP_BITS_PER_MCS_NSS));
 		}
 	}
 
@@ -281,7 +283,8 @@ static u8 *morse_dot11_insert_vht_cap_ie(u8 *pos, struct dot11ah_ies_mask *ies_m
 				     WLAN_EID_VHT_CAPABILITY, sizeof(vht_cap));
 }
 
-static u8 *morse_dot11_insert_vht_oper_ie(u8 *pos, struct ieee80211_rx_status *rxs, struct dot11ah_ies_mask *ies_mask)
+static u8 *morse_dot11_insert_vht_oper_ie(u8 *pos, struct ieee80211_rx_status *rxs,
+					  struct dot11ah_ies_mask *ies_mask)
 {
 	int op_chan = 0;
 	struct s1g_operation_params_expanded s1g_oper_params;
@@ -292,55 +295,51 @@ static u8 *morse_dot11_insert_vht_oper_ie(u8 *pos, struct ieee80211_rx_status *r
 		return morse_dot11_insert_ie_from_ies_mask(pos, ies_mask, WLAN_EID_VHT_OPERATION);
 
 	if (ies_mask->ies[WLAN_EID_S1G_OPERATION].ptr)
-		s1g_oper_params = morse_dot11_s1g_oper_expand(ies_mask->ies[WLAN_EID_S1G_OPERATION].ptr);
+		morse_dot11_s1g_oper_expand(ies_mask->ies[WLAN_EID_S1G_OPERATION].ptr,
+					    &s1g_oper_params);
 
-	op_chan = s1g_oper_params.pri_ch;
-	if (s1g_oper_params.op_bw > 1 && s1g_oper_params.primary_2mhz)
-		op_chan += (s1g_oper_params.upper_1mhz ? 1 : -1);
 	op_chan = morse_dot11ah_s1g_chan_to_5g_chan(s1g_oper_params.op_ch);
 
 	__vht_oper_ie.CENTER_FREQ_SEG0_IDX = op_chan;
 
-	if (ies_mask->ies[WLAN_EID_S1G_OPERATION].ptr && (s1g_oper_params.op_bw == 4))
+	if (ies_mask->ies[WLAN_EID_S1G_OPERATION].ptr && s1g_oper_params.op_bw == 4)
 		__vht_oper_ie.chan_width = IEEE80211_VHT_CHANWIDTH_80MHZ;
-	else if (ies_mask->ies[WLAN_EID_S1G_OPERATION].ptr && (s1g_oper_params.op_bw == 8))
+	else if (ies_mask->ies[WLAN_EID_S1G_OPERATION].ptr && s1g_oper_params.op_bw == 8)
 		__vht_oper_ie.chan_width = IEEE80211_VHT_CHANWIDTH_160MHZ;
 	else
 		__vht_oper_ie.chan_width = IEEE80211_VHT_CHANWIDTH_USE_HT;
 
-	return morse_dot11_insert_ie(pos,
-				    (const u8 *)&__vht_oper_ie,
-				    WLAN_EID_VHT_OPERATION,
-				    sizeof(__vht_oper_ie));
+	return morse_dot11_insert_ie(pos, (const u8 *)&__vht_oper_ie,
+				    WLAN_EID_VHT_OPERATION, sizeof(__vht_oper_ie));
 }
 
 static u8 *morse_dot11_insert_wmm_ie(u8 *pos, const struct dot11ah_ies_mask *ies_mask)
 {
 	if (ies_mask->ies[WLAN_EID_EDCA_PARAM_SET].ptr) {
 		struct ieee80211_wmm_param_ie wmm_ie;
-		const struct __ieee80211_edca_ie *edca = (const struct __ieee80211_edca_ie *) ies_mask->ies[WLAN_EID_EDCA_PARAM_SET].ptr;
+		const struct __ieee80211_edca_ie *edca = (const struct __ieee80211_edca_ie *)
+							ies_mask->ies[WLAN_EID_EDCA_PARAM_SET].ptr;
 
 		/* Copy defaults and update ACs */
 		memcpy(&wmm_ie, &__wmm_ie, sizeof(wmm_ie));
 		wmm_ie.ac[0].aci_aifsn = edca->ac_be.aifsn;
 		wmm_ie.ac[0].cw = edca->ac_be.ecw_min_max;
-		wmm_ie.ac[0].txop_limit = edca->ac_be.txop_limit;
+		wmm_ie.ac[0].txop_limit = cpu_to_le16(edca->ac_be.txop_limit);
 
 		wmm_ie.ac[1].aci_aifsn = edca->ac_bk.aifsn;
 		wmm_ie.ac[1].cw = edca->ac_bk.ecw_min_max;
-		wmm_ie.ac[1].txop_limit = edca->ac_bk.txop_limit;
+		wmm_ie.ac[1].txop_limit = cpu_to_le16(edca->ac_bk.txop_limit);
 
 		wmm_ie.ac[2].aci_aifsn = edca->ac_vi.aifsn;
 		wmm_ie.ac[2].cw = edca->ac_vi.ecw_min_max;
-		wmm_ie.ac[2].txop_limit = edca->ac_vi.txop_limit;
+		wmm_ie.ac[2].txop_limit = cpu_to_le16(edca->ac_vi.txop_limit);
 
 		wmm_ie.ac[3].aci_aifsn = edca->ac_vo.aifsn;
 		wmm_ie.ac[3].cw = edca->ac_vo.ecw_min_max;
-		wmm_ie.ac[3].txop_limit = edca->ac_vo.txop_limit;
+		wmm_ie.ac[3].txop_limit = cpu_to_le16(edca->ac_vo.txop_limit);
 
-		/* NB: struct ieee80211_wmm_param_ie already contains both
-		 * element_id and element_length as members. We do not want
-		 * to insert those twice. Use the _no_header version
+		/* ieee80211_wmm_param_ie already contains both element_id and element_length as
+		 * members. We do not want to insert those twice, so use the _no_header version.
 		 */
 		return morse_dot11_insert_ie_no_header(pos,
 					(const u8 *)&wmm_ie,
@@ -352,64 +351,65 @@ static u8 *morse_dot11_insert_wmm_ie(u8 *pos, const struct dot11ah_ies_mask *ies
 	}
 }
 
-static u8 *morse_dot11_insert_ht_oper_ie(
-	u8 *pos, struct ieee80211_rx_status *rxs, struct dot11ah_ies_mask *ies_mask)
+static u8 *morse_dot11_insert_ht_oper_ie(u8 *pos, struct ieee80211_rx_status *rxs,
+					 struct dot11ah_ies_mask *ies_mask)
 {
-	if (ies_mask->ies[WLAN_EID_HT_OPERATION].ptr) {
+	struct s1g_operation_params_expanded s1g_oper_params;
+	int pri_channel;
+	int pri_1mhz_channel;
+	int pri_ch_width_mhz;
+
+	if (ies_mask->ies[WLAN_EID_HT_OPERATION].ptr)
 		return morse_dot11_insert_ie_from_ies_mask(pos, ies_mask, WLAN_EID_HT_OPERATION);
 
+	memset(&s1g_oper_params, 0, sizeof(s1g_oper_params));
+
+	if (ies_mask->ies[WLAN_EID_S1G_OPERATION].ptr)
+		morse_dot11_s1g_oper_expand(ies_mask->ies[WLAN_EID_S1G_OPERATION].ptr,
+					    &s1g_oper_params);
+
+	pri_channel = s1g_oper_params.pri_ch;
+
+	pri_ch_width_mhz = (s1g_oper_params.op_bw > 1 && s1g_oper_params.primary_2mhz) ? 2 : 1;
+
+	/* Regardless of the primary chan width (1 or 2MHz), set the HT primary channel
+	 * corresponding to the 1MHz primary channel -> derived from the base primary
+	 * channel and the lower/upper location of the 1MHz primary within the 2MHz block.
+	 */
+	pri_1mhz_channel = morse_dot11ah_get_pri_1mhz_chan(pri_channel,
+		pri_ch_width_mhz, s1g_oper_params.upper_1mhz);
+
+	/* TODO: Change this to rate-limited log function */
+	if (pri_1mhz_channel <= 0)
+		dot11ah_warn("%s: Primary 1MHz Channel %d is invalid\n",
+			__func__, pri_1mhz_channel);
+
+	__ht_oper_ie.primary_chan =
+			morse_dot11ah_s1g_op_chan_pri_chan_to_5g(s1g_oper_params.op_ch,
+								 pri_1mhz_channel);
+
+	if (rxs)
+		rxs->freq = ieee80211_channel_to_frequency(__ht_oper_ie.primary_chan,
+							   rxs->band);
+
+	if (s1g_oper_params.op_bw > 1) {
+		if (s1g_oper_params.upper_1mhz)
+			__ht_oper_ie.ht_param = IEEE80211_HT_PARAM_CHA_SEC_BELOW;
+		else
+			__ht_oper_ie.ht_param = IEEE80211_HT_PARAM_CHA_SEC_ABOVE;
+		__ht_oper_ie.ht_param |= IEEE80211_HT_PARAM_CHAN_WIDTH_ANY;
 	} else {
-		struct s1g_operation_params_expanded s1g_oper_params;
-		int pri_channel = 0;
-		int pri_1mhz_channel = 0;
-		int pri_ch_width_mhz = 0;
-
-		memset(&s1g_oper_params, 0, sizeof(s1g_oper_params));
-
-		if (ies_mask->ies[WLAN_EID_S1G_OPERATION].ptr)
-			s1g_oper_params = morse_dot11_s1g_oper_expand(ies_mask->ies[WLAN_EID_S1G_OPERATION].ptr);
-
-		pri_channel = s1g_oper_params.pri_ch;
-
-		pri_ch_width_mhz = ((s1g_oper_params.op_bw > 1) &&
-				    (s1g_oper_params.primary_2mhz)) ? 2 : 1;
-
-		/* regardless of the primary channel width (1 or 2MHz) we have to set the HT primary
-		 * channel corresponding to the 1MHz primary channel -> derived from the base primary
-		 * channel and the lower/upper location of the 1MHz primary within the 2MHz block.
-		 */
-		pri_1mhz_channel = morse_dot11ah_get_pri_1mhz_chan(pri_channel,
-			pri_ch_width_mhz, s1g_oper_params.upper_1mhz);
-
-		/* TODO: Change this to rate limited log function */
-		if (pri_1mhz_channel <= 0)
-			dot11ah_warn("%s: Primary 1MHz Channel %d is invalid\n",
-				__func__, pri_1mhz_channel);
-
-		__ht_oper_ie.primary_chan =
-				morse_dot11ah_s1g_op_chan_pri_chan_to_5g(s1g_oper_params.op_ch,
-									 pri_1mhz_channel);
-
-		rxs->freq = ieee80211_channel_to_frequency(__ht_oper_ie.primary_chan, rxs->band);
-
-		if (s1g_oper_params.op_bw > 1) {
-			if (s1g_oper_params.upper_1mhz)
-				__ht_oper_ie.ht_param = IEEE80211_HT_PARAM_CHA_SEC_BELOW;
-			else
-				__ht_oper_ie.ht_param = IEEE80211_HT_PARAM_CHA_SEC_ABOVE;
-			__ht_oper_ie.ht_param |= IEEE80211_HT_PARAM_CHAN_WIDTH_ANY;
-		} else {
-			__ht_oper_ie.ht_param = IEEE80211_HT_PARAM_CHA_SEC_NONE;
-		}
-
-		return morse_dot11_insert_ie(pos,
-					    (const u8 *)&__ht_oper_ie,
-					    WLAN_EID_HT_OPERATION,
-					    sizeof(__ht_oper_ie));
+		__ht_oper_ie.ht_param = IEEE80211_HT_PARAM_CHA_SEC_NONE;
 	}
+
+	return morse_dot11_insert_ie(pos,
+				    (const u8 *)&__ht_oper_ie,
+				    WLAN_EID_HT_OPERATION,
+				    sizeof(__ht_oper_ie));
 }
 
-static u8 *morse_dot11_insert_ht_and_vht_ie(u8 *pos, struct ieee80211_rx_status *rxs, struct dot11ah_ies_mask *ies_mask)
+static u8 *morse_dot11_insert_ht_and_vht_ie(u8 *pos, struct ieee80211_rx_status *rxs,
+					    struct dot11ah_ies_mask *ies_mask)
 {
 	/* HT Capabilities / Operation conversion */
 	if (ies_mask->ies[WLAN_EID_S1G_CAPABILITIES].ptr)
@@ -422,6 +422,34 @@ static u8 *morse_dot11_insert_ht_and_vht_ie(u8 *pos, struct ieee80211_rx_status 
 		pos = morse_dot11_insert_vht_cap_ie(pos, ies_mask);
 	if (ies_mask->ies[WLAN_EID_S1G_OPERATION].ptr)
 		pos = morse_dot11_insert_vht_oper_ie(pos, rxs, ies_mask);
+
+	return pos;
+}
+
+ /* Insert RSN and RSNX IE for the BSSID taken from CSSID list before
+  * forwarding beacon to mac80211 or storing beacon IEs
+  */
+u8 *morse_dot11_insert_rsn_and_rsnx_ie(u8 *pos, struct dot11ah_update_rx_beacon_vals *vals,
+		const struct dot11ah_ies_mask *ies_mask)
+{
+	const u8 *rsn_ie = morse_dot11_find_ie(WLAN_EID_RSN, vals->cssid_ies, vals->cssid_ies_len);
+	const u8 *rsnx_ie = morse_dot11_find_ie(WLAN_EID_RSNX, vals->cssid_ies,
+						vals->cssid_ies_len);
+
+	if (!rsn_ie && !rsnx_ie)
+		return pos;
+
+	/* Insert RSN IE into beacon.
+	 * Pass the pointer to insert the IE excluding IE id and length.
+	 */
+	if (rsn_ie && !ies_mask->ies[WLAN_EID_RSN].ptr)
+		pos = morse_dot11_insert_ie(pos, rsn_ie + 2, WLAN_EID_RSN, *(rsn_ie + 1));
+
+	/* Insert RSNX IE into beacon.
+	 * Pass the pointer to insert the IE excluding IE id and length.
+	 */
+	if (rsnx_ie && !ies_mask->ies[WLAN_EID_RSNX].ptr)
+		pos = morse_dot11_insert_ie(pos, rsnx_ie + 2, WLAN_EID_RSNX, *(rsnx_ie + 1));
 
 	return pos;
 }
@@ -441,20 +469,22 @@ static u8 *morse_dot11_insert_ssid_ie(u8 *pos, const struct dot11ah_ies_mask *ie
 static u8 *morse_dot11_insert_tim_ie(u8 *pos, const struct dot11ah_ies_mask *ies_mask)
 {
 	/*
-	 * Allocate the max size of tim IE virtual map (actually 1 byte extra since tim_ie has virtual
-	 * map array of 1 byte already)
+	 * Allocate the max size of tim IE virtual map (actually 1 byte extra since tim_ie has
+	 * virtual map array of 1 byte already).
 	 */
-	struct ieee80211_tim_ie *tim_ie = kzalloc(
-			sizeof(struct ieee80211_tim_ie) + DOT11_MAX_TIM_VIRTUAL_MAP_LENGTH, GFP_KERNEL);
+	struct ieee80211_tim_ie *tim_ie = kzalloc(sizeof(*tim_ie) +
+						  DOT11_MAX_TIM_VIRTUAL_MAP_LENGTH, GFP_ATOMIC);
 
 	int length = sizeof(*tim_ie);
+
+	if (!tim_ie)
+		return pos;
 
 	length = morse_dot11_s1g_to_tim(tim_ie,
 		(const struct dot11ah_s1g_tim_ie *)ies_mask->ies[WLAN_EID_TIM].ptr,
 		ies_mask->ies[WLAN_EID_TIM].len);
 
-	pos = morse_dot11_insert_ie(pos,
-					(const u8 *)tim_ie,
+	pos = morse_dot11_insert_ie(pos, (const u8 *)tim_ie,
 					WLAN_EID_TIM,
 					length);
 
@@ -466,7 +496,7 @@ static u8 *morse_dot11_insert_tim_ie(u8 *pos, const struct dot11ah_ies_mask *ies
 /* API's to convert the incoming S1G frames into 11n to pass to Linux */
 
 /* Convert s1g listen interval to 11n listen interval. */
-static uint16_t morse_dot11ah_s1g_to_listen_interval(u16 s1g_li)
+static u16 morse_dot11ah_s1g_to_listen_interval(u16 s1g_li)
 {
 	u16 usf = (s1g_li & IEEE80211_S1G_LI_USF) >> IEEE80211_S1G_LI_USF_SHIFT;
 	u16 unscaled = s1g_li & IEEE80211_S1G_LI_UNSCALED_INTERVAL;
@@ -491,7 +521,7 @@ static uint16_t morse_dot11ah_s1g_to_listen_interval(u16 s1g_li)
 		dot11ah_info("Listen interval > U16_MAX. Clip to max\n");
 
 	/* clip if needed */
-	return min_t(uint16_t, li, U16_MAX);
+	return min_t(u16, li, U16_MAX);
 }
 
 static int morse_dot11_required_rx_ies_size(struct dot11ah_ies_mask *ies_mask,
@@ -513,29 +543,29 @@ static int morse_dot11_required_rx_ies_size(struct dot11ah_ies_mask *ies_mask,
 			ht_len += sizeof(struct ieee80211_vht_cap) + 2;
 	}
 
-	/* TODO: for now, we assume the TIM is 2 bytes (bitmap_ctrl & virtual_map)
-	 * What we need to do here is to introduce another API morse_dot11_s1g_to_tim_size
-	 * the just loops over the incoming S1G TIM's and calculate the needed size for 11n TIM
+	/* TODO: For now, assume TIM is 2 bytes (bitmap_ctrl & virt map). We need an s1g_to_tim_size
+	 * API that just loops over the incoming S1G TIM's and calculate the needed size for 11n TIM
 	 */
 	for (eid = 0; eid < DOT11AH_MAX_EID; eid++) {
 		struct ie_element *elem;
 
-		if (ies_mask->ies[eid].ptr != NULL) {
+		if (ies_mask->ies[eid].ptr) {
 			if (eid == WLAN_EID_S1G_OPERATION || eid == WLAN_EID_S1G_CAPABILITIES) {
 				continue;
-			} else if (!include_ssid && eid == WLAN_EID_SSID)
+			} else if (!include_ssid && eid == WLAN_EID_SSID) {
 				continue;
-			else if (!include_mesh_id && eid == WLAN_EID_MESH_ID)
+			} else if (!include_mesh_id && eid == WLAN_EID_MESH_ID) {
 				continue;
-			else if (eid == WLAN_EID_S1G_BCN_COMPAT)
-				ht_len += sizeof(struct dot11ah_s1g_beacon_compatibility_ie) + 2;
-			else if (eid == WLAN_EID_S1G_SHORT_BCN_INTERVAL)
+			} else if (eid == WLAN_EID_S1G_BCN_COMPAT) {
+				ht_len += sizeof(struct dot11ah_s1g_bcn_compat_ie) + 2;
+			} else if (eid == WLAN_EID_S1G_SHORT_BCN_INTERVAL) {
 				ht_len += sizeof(struct dot11ah_short_beacon_ie) + 2;
-			else if (eid == WLAN_EID_TIM && ies_mask->ies[WLAN_EID_TIM].ptr)
+			} else if (eid == WLAN_EID_TIM && ies_mask->ies[WLAN_EID_TIM].ptr) {
 				/* Allocate for max size tim. We will trim this down later */
-				ht_len += sizeof(struct ieee80211_tim_ie) + 2 + DOT11_MAX_TIM_VIRTUAL_MAP_LENGTH;
+				ht_len += sizeof(struct ieee80211_tim_ie) + 2 +
+					  DOT11_MAX_TIM_VIRTUAL_MAP_LENGTH;
 
-			else if (check_wmm && eid == WLAN_EID_VENDOR_SPECIFIC) {
+			} else if (check_wmm && eid == WLAN_EID_VENDOR_SPECIFIC) {
 				if (ies_mask->ies[WLAN_EID_VENDOR_SPECIFIC].ptr)
 					ht_len += ies_mask->ies[eid].len + 2;
 				else
@@ -543,37 +573,37 @@ static int morse_dot11_required_rx_ies_size(struct dot11ah_ies_mask *ies_mask,
 			} else {
 				ht_len += (ies_mask->ies[eid].len + 2);
 			}
-
 			/* check for any extra elements with the same ID */
-			for (elem = ies_mask->ies[eid].next; elem != NULL; elem = elem->next)
+			for (elem = ies_mask->ies[eid].next; elem; elem = elem->next)
 				ht_len += (elem->len + 2);
-
 		}
 	}
 	return ht_len;
 }
 
-static u8 *morse_dot11ah_insert_required_rx_ie(struct dot11ah_ies_mask *ies_mask, u8 *pos, bool check_wmm)
+static u8 *morse_dot11ah_insert_required_rx_ie(struct dot11ah_ies_mask *ies_mask,
+					       u8 *pos,
+					       bool check_wmm)
 {
 	int eid = 0;
 
-	/* Supported rate will always be includes for all rx management frames */
+	/* Supported rate will always be included for all rx management frames */
 	ies_mask->ies[WLAN_EID_SUPP_RATES].ptr = (u8 *)__s1g_supp_rates_ie;
 	ies_mask->ies[WLAN_EID_SUPP_RATES].len = sizeof(__s1g_supp_rates_ie);
 
 	for (eid = 0; eid < DOT11AH_MAX_EID; eid++) {
-		if (ies_mask->ies[eid].ptr != NULL) {
-			if (eid == WLAN_EID_S1G_OPERATION || eid == WLAN_EID_S1G_CAPABILITIES)
+		if (ies_mask->ies[eid].ptr) {
+			if (eid == WLAN_EID_S1G_OPERATION || eid == WLAN_EID_S1G_CAPABILITIES) {
 				continue;
-			else if (check_wmm && eid == WLAN_EID_VENDOR_SPECIFIC) {
+			} else if (check_wmm && eid == WLAN_EID_VENDOR_SPECIFIC) {
 				if (ies_mask->ies[WLAN_EID_VENDOR_SPECIFIC].ptr)
-					pos = morse_dot11_insert_ie_from_ies_mask(pos, ies_mask, eid);
+					pos = morse_dot11_insert_ie_from_ies_mask(pos, ies_mask,
+										  eid);
 				else
 					pos = morse_dot11_insert_wmm_ie(pos, ies_mask);
-
-			} else if (eid == WLAN_EID_TIM && ies_mask->ies[WLAN_EID_TIM].ptr != NULL)
+			} else if (eid == WLAN_EID_TIM && ies_mask->ies[WLAN_EID_TIM].ptr) {
 				pos = morse_dot11_insert_tim_ie(pos, ies_mask);
-			else {
+			} else {
 				pos = morse_dot11_insert_ie_from_ies_mask(pos, ies_mask, eid);
 			}
 		}
@@ -581,31 +611,50 @@ static u8 *morse_dot11ah_insert_required_rx_ie(struct dot11ah_ies_mask *ies_mask
 	return pos;
 }
 
-static void morse_dot11ah_update_rx_beacon_elements(struct dot11ah_update_rx_beacon_vals *vals_to_update, struct dot11ah_ies_mask *ies_mask)
+static void
+morse_dot11ah_update_rx_beacon_elements(struct dot11ah_update_rx_beacon_vals *vals_to_update,
+					struct dot11ah_ies_mask *ies_mask, u8 *bssid)
 {
-	/* Update Capab info from original beacon*/
-	if (ies_mask->ies[WLAN_EID_S1G_BCN_COMPAT].ptr != NULL) {
-		struct dot11ah_s1g_beacon_compatibility_ie *s1g_bcn_comp = (struct dot11ah_s1g_beacon_compatibility_ie *) ies_mask->ies[WLAN_EID_S1G_BCN_COMPAT].ptr;
+	struct morse_dot11ah_cssid_item *item = NULL;
+	struct dot11ah_s1g_bcn_compat_ie *s1g_bcn_comp = (struct dot11ah_s1g_bcn_compat_ie *)
+						ies_mask->ies[WLAN_EID_S1G_BCN_COMPAT].ptr;
+	struct dot11ah_short_beacon_ie *s1g_short_bcn = (struct dot11ah_short_beacon_ie *)
+						ies_mask->ies[WLAN_EID_S1G_SHORT_BCN_INTERVAL].ptr;
 
+	/* Update Capab info from original beacon*/
+	if (s1g_bcn_comp)
 		vals_to_update->capab_info = s1g_bcn_comp->information;
-	}
 
 	/* Extract beacon interval if exists */
-	if (ies_mask->ies[WLAN_EID_S1G_SHORT_BCN_INTERVAL].ptr != NULL) {
-		struct dot11ah_short_beacon_ie *s1g_short_bcn = (struct dot11ah_short_beacon_ie *)ies_mask->ies[WLAN_EID_S1G_SHORT_BCN_INTERVAL].ptr;
-
+	if (s1g_short_bcn)
 		vals_to_update->bcn_int = s1g_short_bcn->short_beacon_int;
-	} else if (ies_mask->ies[WLAN_EID_S1G_BCN_COMPAT].ptr != NULL) {
-		struct dot11ah_s1g_beacon_compatibility_ie *s1g_bcn_comp = (struct dot11ah_s1g_beacon_compatibility_ie *) ies_mask->ies[WLAN_EID_S1G_BCN_COMPAT].ptr;
-
+	else if (s1g_bcn_comp)
 		vals_to_update->bcn_int = s1g_bcn_comp->beacon_interval;
-	}
 
 	vals_to_update->tim_ie = ies_mask->ies[WLAN_EID_TIM].ptr;
 	vals_to_update->tim_len = ies_mask->ies[WLAN_EID_TIM].len;
+
+	spin_lock_bh(&cssid_list_lock);
+
+	/* Try to find the CSSID item using source address and save a backup of IEs
+	 * presumably stored from previous probe response or beacon, before it gets
+	 * overwritten by IEs of incoming frame
+	 */
+	item = morse_dot11ah_find_bssid(bssid);
+
+	if (item && item->ies) {
+		vals_to_update->cssid_ies = kmalloc(item->ies_len, GFP_ATOMIC);
+
+		if (vals_to_update->cssid_ies) {
+			memcpy(vals_to_update->cssid_ies, item->ies, item->ies_len);
+			vals_to_update->cssid_ies_len = item->ies_len;
+		}
+	}
+	spin_unlock_bh(&cssid_list_lock);
 }
 
-static int morse_dot11ah_s1g_to_beacon_size(struct ieee80211_vif *vif, struct sk_buff *skb, struct dot11ah_ies_mask *ies_mask)
+static int morse_dot11ah_s1g_to_beacon_size(struct ieee80211_vif *vif, struct sk_buff *skb,
+					    struct dot11ah_ies_mask *ies_mask)
 {
 	struct ieee80211_mgmt *beacon;
 	struct ieee80211_ext *s1g_beacon = (struct ieee80211_ext *)skb->data;
@@ -615,9 +664,10 @@ static int morse_dot11ah_s1g_to_beacon_size(struct ieee80211_vif *vif, struct sk
 	int beacon_len;
 	struct morse_dot11ah_cssid_item *item = NULL;
 	u8 *next_tbtt_ptr = NULL;
-	u8 *cssid_ptr = NULL;
 	u8 *ano_ptr = NULL;
-	struct morse_vif *mors_if = ieee80211_vif_to_morse_vif(vif);
+	const u8 *rsn_ie = NULL;
+	const u8 *rsnx_ie = NULL;
+	struct morse_vif *mors_vif = ieee80211_vif_to_morse_vif(vif);
 	u8 network_id_eid;
 	const bool include_ht_vht = true;
 	const bool include_ssid = false;
@@ -627,23 +677,21 @@ static int morse_dot11ah_s1g_to_beacon_size(struct ieee80211_vif *vif, struct sk
 	/* Initially, the size equals to the 11n beacon header */
 	beacon_len = sizeof(struct ieee80211_hdr_3addr) + sizeof(beacon->u.beacon);
 
-	/* Some optional fields may appear before the variable IEs,
-	 * make sure to account for this when determining the start of
-	 * the IEs.
+	/* Some optional fields may appear before the variable IEs, make sure to account for this
+	 * when determining the start of the IEs.
 	 */
-	if (s1g_beacon->frame_control & IEEE80211_FC_NEXT_TBTT)	{
+	if (le16_to_cpu(s1g_beacon->frame_control) & IEEE80211_FC_NEXT_TBTT) {
 		next_tbtt_ptr = s1g_ies;
 		s1g_ies += 3;
 		s1g_ies_len -= 3;
 	}
 
-	if (s1g_beacon->frame_control & IEEE80211_FC_COMPRESS_SSID)	{
-		cssid_ptr = s1g_ies;
+	if (le16_to_cpu(s1g_beacon->frame_control) & IEEE80211_FC_COMPRESS_SSID) {
 		s1g_ies += 4;
 		s1g_ies_len -= 4;
 	}
 
-	if (s1g_beacon->frame_control & IEEE80211_FC_ANO) {
+	if (le16_to_cpu(s1g_beacon->frame_control) & IEEE80211_FC_ANO) {
 		ano_ptr = s1g_ies;
 		s1g_ies += 1;
 		s1g_ies_len -= 1;
@@ -652,21 +700,16 @@ static int morse_dot11ah_s1g_to_beacon_size(struct ieee80211_vif *vif, struct sk
 	/* Mesh Beacons contains WLAN_EID_MESH_ID and wildcard SSID(length zero) IE.
 	 * Use mesh EID instead of ssid EID.
 	 */
-	if (morse_is_mesh_network(ies_mask)) {
-		network_id_eid = WLAN_EID_MESH_ID;
-		/* Do not use cssid ptr for mesh networks as we store cssid entry with source addr */
-		cssid_ptr = NULL;
-	} else {
-		network_id_eid = WLAN_EID_SSID;
-	}
+	network_id_eid = morse_is_mesh_network(ies_mask) ? WLAN_EID_MESH_ID : WLAN_EID_SSID;
+
+	spin_lock_bh(&cssid_list_lock);
+	/* Try to find the CSSID item using source address */
+	item = morse_dot11ah_find_bssid(s1g_beacon->u.s1g_beacon.sa);
+
+	if (!item)
+		spin_unlock_bh(&cssid_list_lock);
 
 	if (!ies_mask->ies[network_id_eid].len) {
-		spin_lock_bh(&cssid_list_lock);
-		/* Try to find the SSID using source address */
-		item = morse_dot11ah_find_bssid(s1g_beacon->u.s1g_beacon.sa);
-		if (!item && cssid_ptr)
-			item = morse_dot11ah_find_cssid(*(u32 *) cssid_ptr);
-
 		if (item) {
 			/* parse received beacons for any missing IEs */
 			if (morse_dot11ah_parse_ies(item->ies, item->ies_len, ies_mask) < 0) {
@@ -676,52 +719,145 @@ static int morse_dot11ah_s1g_to_beacon_size(struct ieee80211_vif *vif, struct sk
 				goto exit;
 			}
 		} else {
-			spin_unlock_bh(&cssid_list_lock);
 			beacon_len = -EINVAL;
 			goto exit;
 		}
 	}
 
-	if (item)
+	if (!ies_mask->ies[network_id_eid].len && item)
 		beacon_len += item->ssid_len + 2;
 	else
 		beacon_len += sizeof(IEEE80211AH_UNKNOWN_SSID) + 2;
 
-	if (item && (s1g_beacon->frame_control & IEEE80211_STYPE_S1G_BEACON))
-		item->fc_bss_bw_subfield = IEEE80211AH_GET_FC_BSS_BW(s1g_beacon->frame_control);
-
 	beacon_len += morse_dot11_required_rx_ies_size(ies_mask,
 		include_ht_vht, include_ssid, include_mesh_id, check_wmm);
 
-	/* Add the size of secondary channel offset IE if ECSA IE is present & new op chan BW is 2MHz */
-	if (ies_mask->ies[WLAN_EID_EXT_CHANSWITCH_ANN].ptr && mors_if->is_sta_assoc &&
+	if (item) {
+		rsn_ie = morse_dot11_find_ie(WLAN_EID_RSN, item->ies, item->ies_len);
+		rsnx_ie = morse_dot11_find_ie(WLAN_EID_RSNX, item->ies, item->ies_len);
+
+		/* Total RSN IE length including element id and length */
+		if (rsn_ie)
+			beacon_len += *(rsn_ie + 1) + 2;
+
+		/* Total RSNX IE length including element id and length */
+		if (rsnx_ie)
+			beacon_len += *(rsnx_ie + 1) + 2;
+	}
+
+	/* Add size of secondary chan offset IE if ECSA IE is present & new op chan BW is 2MHz */
+	if (ies_mask->ies[WLAN_EID_EXT_CHANSWITCH_ANN].ptr && mors_vif->is_sta_assoc &&
 		ies_mask->ies[WLAN_EID_CHANNEL_SWITCH_WRAPPER].ptr) {
 		const u8 *ie = cfg80211_find_ie(WLAN_EID_WIDE_BW_CHANNEL_SWITCH,
 						ies_mask->ies[WLAN_EID_CHANNEL_SWITCH_WRAPPER].ptr,
 						ies_mask->ies[WLAN_EID_CHANNEL_SWITCH_WRAPPER].len);
 
 		if (ie) {
-			struct ieee80211_wide_bw_chansw_ie *wbcsie = (struct ieee80211_wide_bw_chansw_ie *)(ie+2);
+			struct ieee80211_wide_bw_chansw_ie *wbcsie =
+				(struct ieee80211_wide_bw_chansw_ie *)(ie + 2);
 
-			if ((wbcsie->new_channel_width & 0xF) == S1G_CHAN_2MHZ)
+			if ((wbcsie->new_channel_width & 0xF) == IEEE80211_S1G_CHANWIDTH_2MHZ)
 				beacon_len += sizeof(struct ieee80211_sec_chan_offs_ie)	+ 2;
 		}
 	}
-
 exit:
 	if (item)
 		spin_unlock_bh(&cssid_list_lock);
 
-	/* NB: We do not need to strip out DS PARAMS,
-	 * ERP INFO, or the Extended suppported rates
-	 * EID as we reconstruct the S1G beacon from
-	 * scratch when we TX.
+	/* NB: We do not need to strip out DS PARAMS, ERP INFO, or the Extended supported rates
+	 * EID as we reconstruct the S1G beacon from scratch when we TX.
 	 *
-	 * This is unlike the Assoc Req/Resp &
-	 * Probe Req/Resp where we add additional
-	 * parameters to the frame sent by Linux.
+	 * This is unlike the Assoc Req/Resp & Probe Req/Resp where we add additional parameters to
+	 * the frame sent by Linux.
 	 */
 	return beacon_len;
+}
+
+/*
+ * Wide bandwidth channel switch IE handling
+ */
+static u8 *morse_convert_dot11ah_wide_bw_chansw_ie_to_5g(const u8 *ie, u8 *pos,
+					    struct ieee80211_ext_chansw_ie *ecsa,
+					    struct cfg80211_chan_def *chandef)
+{
+	struct ieee80211_wide_bw_chansw_ie *wbcsie = (struct ieee80211_wide_bw_chansw_ie *)ie;
+	u8 pri_bw_mhz;
+	bool pri_1mhz_loc_upper;
+	u8 new_chan_width = wbcsie->new_channel_width;
+	u8 op_chan_bw = IEEE80211AH_S1G_OPERATION_GET_OP_CHAN_BW(new_chan_width);
+	u8 primary_1mhz_chan;
+
+	/* Get primary channel bandwidth */
+	pri_bw_mhz = IEEE80211AH_S1G_OPERATION_GET_PRIM_CHAN_BW(new_chan_width);
+
+	pri_1mhz_loc_upper = IEEE80211AH_S1G_OPERATION_GET_PRIM_CHAN_LOC(new_chan_width);
+	primary_1mhz_chan = morse_dot11ah_get_pri_1mhz_chan(ecsa->new_ch_num, pri_bw_mhz,
+							pri_1mhz_loc_upper);
+
+	dot11ah_info("%s: Primary Chan BW=%u, new_chan=%u, loc_upper=%u, 1mhz_chan=%u, ccfs0=%u\n",
+					__func__, pri_bw_mhz, ecsa->new_ch_num,	pri_1mhz_loc_upper,
+					primary_1mhz_chan, wbcsie->new_center_freq_seg0);
+	/*
+	 * Get 5GHz control channel based on S1G primary and operating channel.
+	 * This is to handle overlapped channels in some countries, E.g Japan.
+	 */
+	ecsa->new_ch_num = morse_dot11ah_s1g_op_chan_pri_chan_to_5g(wbcsie->new_center_freq_seg0,
+									primary_1mhz_chan);
+
+	wbcsie->new_center_freq_seg0 =
+				morse_dot11ah_s1g_chan_to_5g_chan(wbcsie->new_center_freq_seg0);
+	chandef->center_freq1 = ieee80211_channel_to_frequency(wbcsie->new_center_freq_seg0,
+							      NL80211_BAND_5GHZ);
+
+	switch (op_chan_bw) {
+	case 2:
+		wbcsie->new_channel_width = IEEE80211_VHT_CHANWIDTH_USE_HT;
+		/* Add secondary channel offset ie for operating bw 2 as
+		 * current implementation in mac80211 calculates
+		 * center_freq1 based on the secondary channel offset IE
+		 * value and considers wide bw channel switch IE only for
+		 * VHT 80 & 160MHz (S1G - 4 & 8MHz)
+		 */
+		*pos++ = WLAN_EID_SECONDARY_CHANNEL_OFFSET;
+		*pos++ = sizeof(struct ieee80211_sec_chan_offs_ie);
+		*pos++ = (wbcsie->new_center_freq_seg0 > ecsa->new_ch_num) ?
+							IEEE80211_HT_PARAM_CHA_SEC_ABOVE :
+							IEEE80211_HT_PARAM_CHA_SEC_BELOW;
+		chandef->width = NL80211_CHAN_WIDTH_40;
+		break;
+	case 4:
+		wbcsie->new_channel_width = IEEE80211_VHT_CHANWIDTH_80MHZ;
+		chandef->width = NL80211_CHAN_WIDTH_80;
+		break;
+	case 8:
+		/*
+		 * As per IEEE 802.11-2020 std - Table 11-23—VHT BSS bandwidth:
+		 * 1. new_channel_width value is 0 for 40 MHz, 1 for 80MHz, 160MHz and 80+80 MHz.
+		 * 2. CCFS1 (Channel Center Frequency Segment 1) = 0 for 20/40/80 MHz bandwidths.
+		 * 3. CCFS1 > 0 and |CCFS0 - CCFS1| = 8 for 160MHz.
+		 */
+		wbcsie->new_channel_width = IEEE80211_VHT_CHANWIDTH_80MHZ;
+		chandef->width = NL80211_CHAN_WIDTH_160;
+		wbcsie->new_center_freq_seg1 = wbcsie->new_center_freq_seg0;
+		if (ecsa->new_ch_num < wbcsie->new_center_freq_seg0)
+			wbcsie->new_center_freq_seg0 = wbcsie->new_center_freq_seg0 - 8;
+		else
+			wbcsie->new_center_freq_seg0 = wbcsie->new_center_freq_seg0 + 8;
+		break;
+	default:
+		dot11ah_err("%s: IE New Channel width %d, not supported ?\n", __func__,
+			(op_chan_bw & 0xF));
+		break;
+	}
+
+	dot11ah_info("%s: 5GHz primary_ch=%d new_ch_width=%d, ccfs0=%d, ccfs1=%u\n",
+		__func__,
+		ecsa->new_ch_num,
+		wbcsie->new_channel_width,
+		wbcsie->new_center_freq_seg0,
+		wbcsie->new_center_freq_seg1);
+
+	return pos;
 }
 
 /* Convert ECSA Info to 5G and insert secondary channel offset IE if needed */
@@ -729,106 +865,70 @@ static u8 *morse_dot11ah_convert_ecsa_info_to_5g(u8 *frm_variable, u8 frm_variab
 {
 	const u8 *ie = NULL;
 	struct ieee80211_ext_chansw_ie *ecsa = NULL;
+	struct ieee80211_channel chan;
+	struct cfg80211_chan_def chandef;
+	u8 op_class_5g = OPERATING_CLASS_OF_5GHZ_CHANNEL_NUM_50;
+	const u8 *wide_bw_chan_switch_ie = NULL;
 
-	ie = cfg80211_find_ie(WLAN_EID_EXT_CHANSWITCH_ANN,
-						frm_variable,
-						frm_variable_len);
+	ie = cfg80211_find_ie(WLAN_EID_EXT_CHANSWITCH_ANN, frm_variable, frm_variable_len);
 
+	/*
+	 * Pointer returned by cfg80211_find_ie points to the element ID field of the IE.
+	 * Increment it by the size of element ID(1 byte) and length (1byte) fields to point
+	 * it to the data portion of the information element.
+	 */
 	if (ie)
-		ecsa = (struct ieee80211_ext_chansw_ie *)(ie+2);
+		ecsa = (struct ieee80211_ext_chansw_ie *)(ie + 2);
 
-	if (ecsa) {
-		struct ieee80211_channel chan;
-		struct cfg80211_chan_def chandef;
-		u8 op_class_5g, pri_bw_mhz;
+	if (!ecsa)
+		return pos;
 
-		ie = cfg80211_find_ie(WLAN_EID_CHANNEL_SWITCH_WRAPPER,
-						frm_variable,
-						frm_variable_len);
+	ie = cfg80211_find_ie(WLAN_EID_CHANNEL_SWITCH_WRAPPER, frm_variable,
+					frm_variable_len);
 
-		pri_bw_mhz =
-			((morse_dot11ah_channel_get_flags(ecsa->new_ch_num) > IEEE80211_CHAN_1MHZ) ?
-										S1G_CHAN_2MHZ : S1G_CHAN_1MHZ);
+	/*
+	 * Get HT channel for s1g_primary_channel from channel switch wrapper IE.
+	 */
+	if (ie)
+		wide_bw_chan_switch_ie = cfg80211_find_ie(WLAN_EID_WIDE_BW_CHANNEL_SWITCH,
+									(ie + 2), ie[1]);
 
-		/*
-		 * Get HT channel for s1g_primary_channel from channel switch wrapper IE.
-		 * For 2MHz pimary bandwidth get 1MHz primary channel(ht) at index 0.
-		 * Considering channel only at 0'th index now.
-		 * https://morsemicro.atlassian.net/browse/STAN-30
-		 */
+	chandef.chan = &chan;
+	chandef.width = NL80211_CHAN_WIDTH_20_NOHT;
+
+	if (wide_bw_chan_switch_ie) {
+		struct ieee80211_wide_bw_chansw_ie *wbcsie;
+
+		wbcsie = (struct ieee80211_wide_bw_chansw_ie *)(wide_bw_chan_switch_ie + 2);
+		pos = morse_convert_dot11ah_wide_bw_chansw_ie_to_5g((u8 *)wbcsie, pos, ecsa,
+								&chandef);
+	} else {
 		ecsa->new_ch_num = morse_dot11ah_s1g_chan_to_5g_chan(ecsa->new_ch_num);
-		if (pri_bw_mhz == S1G_CHAN_2MHZ)
-			ecsa->new_ch_num -= 2;
+	}
 
-		chandef.chan = &chan;
-		chandef.width = NL80211_CHAN_WIDTH_20_NOHT;
-		chandef.chan->center_freq = ieee80211_channel_to_frequency(ecsa->new_ch_num, NL80211_BAND_5GHZ);
-		if (ie) {
-			struct ieee80211_wide_bw_chansw_ie *wbcsie;
-
-			ie = cfg80211_find_ie(WLAN_EID_WIDE_BW_CHANNEL_SWITCH,
-						(ie+2),
-						ie[1]);
-			if (ie) {
-				wbcsie = (struct ieee80211_wide_bw_chansw_ie *)(ie+2);
-
-				wbcsie->new_center_freq_seg0 = morse_dot11ah_s1g_chan_to_5g_chan(wbcsie->new_center_freq_seg0);
-				chandef.center_freq1 = ieee80211_channel_to_frequency(wbcsie->new_center_freq_seg0, NL80211_BAND_5GHZ);
-
-				switch (wbcsie->new_channel_width & 0xF) {
-				case S1G_CHAN_2MHZ:
-					wbcsie->new_channel_width = IEEE80211_VHT_CHANWIDTH_USE_HT;
-
-					/* Add secondary channel offset ie for operating bw 2 as current implementation in
-					 * mac80211 calculates center_freq1 based on the secondary channel offset IE value
-					 * and considers wide bw channel switch IE only for VHT 80 & 160MHz (S1G - 4 & 8MHz)
-					 */
-					*pos++ = WLAN_EID_SECONDARY_CHANNEL_OFFSET;
-					*pos++ = sizeof(struct ieee80211_sec_chan_offs_ie);
-					*pos++ = ((wbcsie->new_center_freq_seg0 > ecsa->new_ch_num) ?
-							IEEE80211_HT_PARAM_CHA_SEC_ABOVE : IEEE80211_HT_PARAM_CHA_SEC_BELOW);
-					chandef.width = NL80211_CHAN_WIDTH_40;
-					break;
-				case S1G_CHAN_4MHZ:
-					wbcsie->new_channel_width = IEEE80211_VHT_CHANWIDTH_80MHZ;
-					chandef.width = NL80211_CHAN_WIDTH_80;
-					break;
-				case S1G_CHAN_8MHZ:
-					wbcsie->new_channel_width = IEEE80211_VHT_CHANWIDTH_160MHZ;
-					chandef.width = NL80211_CHAN_WIDTH_160;
-					break;
-				default:
-					dot11ah_err("ECSA: IE New Channel width %d, not supported ?\n"
-						, (wbcsie->new_channel_width & 0xF));
-					break;
-				}
-
-				dot11ah_info("ECSA: 5g primary_ch=%d new_ch_width=%d, cent_freq_s0=%d\n",
-					ecsa->new_ch_num,
-					wbcsie->new_channel_width,
-					wbcsie->new_center_freq_seg0);
-			}
-		}
-
-		if (chandef.width == NL80211_CHAN_WIDTH_20_NOHT)
-			chandef.center_freq1 = ieee80211_channel_to_frequency(ecsa->new_ch_num,
+	dot11ah_info("%s: prim_chan updated=%u\n", __func__, ecsa->new_ch_num);
+	chandef.chan->center_freq = ieee80211_channel_to_frequency(ecsa->new_ch_num,
 									NL80211_BAND_5GHZ);
 
-		/*Convert operating class based on channel info */
-		if (ieee80211_chandef_to_operating_class(&chandef, &op_class_5g)) {
-			dot11ah_info("ECSA: %s op_class_5g=%d, op_class_s1g=%d, 5g-CHAN:[%d-%d-%d]\n",
-								__func__,
-								op_class_5g,
-								ecsa->new_operating_class,
-								chandef.width,
-								chandef.chan->center_freq,
-								chandef.center_freq1);
-			ecsa->new_operating_class = op_class_5g;
-		} else {
-			morse_unii4_band_chan_to_op_class(&chandef, &op_class_5g);
-			ecsa->new_operating_class = op_class_5g;
-		}
+	if (chandef.width == NL80211_CHAN_WIDTH_20_NOHT)
+		chandef.center_freq1 = ieee80211_channel_to_frequency(ecsa->new_ch_num,
+								NL80211_BAND_5GHZ);
+
+	/* Get operating class based on channel info */
+	if (ieee80211_chandef_to_operating_class(&chandef, &op_class_5g)) {
+		dot11ah_info("%s: op_class_5g=%d, op_class_s1g=%d, 5g-CHAN:[%d-%d-%d]\n",
+			__func__,
+			op_class_5g,
+			ecsa->new_operating_class,
+			chandef.width,
+			chandef.chan->center_freq,
+			chandef.center_freq1);
+		ecsa->new_operating_class = op_class_5g;
+	} else {
+		morse_unii4_band_chan_to_op_class(&chandef, &op_class_5g);
+		ecsa->new_operating_class = op_class_5g;
 	}
+
 	return pos;
 }
 
@@ -847,30 +947,32 @@ static void morse_dot11ah_s1g_to_beacon(struct ieee80211_vif *vif, struct sk_buf
 	bool frame_good = false;
 	u8 *pos = NULL;
 	u8 *next_tbtt_ptr = NULL;
-	u8 *cssid_ptr = NULL;
 	u8 *ano_ptr = NULL;
-	struct morse_vif *mors_if = ieee80211_vif_to_morse_vif(vif);
+	struct morse_vif *mors_vif = ieee80211_vif_to_morse_vif(vif);
 	u8 network_id_eid;
+	struct dot11ah_s1g_bcn_compat_ie *s1g_bcn_comp;
+	struct dot11ah_short_beacon_ie *s1g_short_bcn;
 
-	updated_vals.capab_info = WLAN_CAPABILITY_ESS;
+	updated_vals.cssid_ies = NULL;
+	updated_vals.cssid_ies_len = 0;
+	updated_vals.capab_info = cpu_to_le16(WLAN_CAPABILITY_ESS);
 	updated_vals.bcn_int = cpu_to_le16(100);
 
 	if (beacon_len <= 0)
 		goto exit;
 
-	if (s1g_beacon->frame_control & IEEE80211_FC_NEXT_TBTT)	{
+	if (le16_to_cpu(s1g_beacon->frame_control) & IEEE80211_FC_NEXT_TBTT) {
 		next_tbtt_ptr = s1g_ies;
 		s1g_ies += 3;
 		s1g_ies_len -= 3;
 	}
 
-	if (s1g_beacon->frame_control & IEEE80211_FC_COMPRESS_SSID) {
-		cssid_ptr = s1g_ies;
+	if (le16_to_cpu(s1g_beacon->frame_control) & IEEE80211_FC_COMPRESS_SSID) {
 		s1g_ies += 4;
 		s1g_ies_len -= 4;
 	}
 
-	if (s1g_beacon->frame_control & IEEE80211_FC_ANO) {
+	if (le16_to_cpu(s1g_beacon->frame_control) & IEEE80211_FC_ANO) {
 		ano_ptr = s1g_ies;
 		s1g_ies += 1;
 		s1g_ies_len -= 1;
@@ -880,26 +982,26 @@ static void morse_dot11ah_s1g_to_beacon(struct ieee80211_vif *vif, struct sk_buf
 		network_id_eid = WLAN_EID_MESH_ID;
 		/* For mesh, both ESS and IBSS bits should be set to 0 */
 		updated_vals.capab_info = 0;
-		/* Do not use cssid ptr for mesh networks as we store cssid entry with source addr */
-		cssid_ptr = NULL;
 	} else {
 		network_id_eid = WLAN_EID_SSID;
 	}
 
 	/* Update Capab info from original beacon*/
-	morse_dot11ah_update_rx_beacon_elements(&updated_vals, ies_mask);
+	morse_dot11ah_update_rx_beacon_elements(&updated_vals, ies_mask,
+						s1g_beacon->u.s1g_beacon.sa);
 
 	/* Allocate beacon before spinlock section */
 	beacon = kmalloc(beacon_len, GFP_KERNEL);
-	BUG_ON(!beacon);
+	if (!beacon)
+		goto exit;
 
 	memset(beacon, 0, beacon_len);
 	frame_good = true;
 
 	/* Store SSID or restore it */
 	if (ies_mask->ies[network_id_eid].ptr) {
-		morse_dot11ah_store_cssid(ies_mask, updated_vals.capab_info,
-			s1g_ies, s1g_ies_len, s1g_beacon->u.s1g_beacon.sa);
+		morse_dot11ah_store_cssid(ies_mask, le16_to_cpu(updated_vals.capab_info),
+				s1g_ies, s1g_ies_len, s1g_beacon->u.s1g_beacon.sa, &updated_vals);
 
 		/* Fill in fc_bss_bw_subfield here, otherwise it will be
 		 * always set to 255 when DTIM period is 1 (no short beacons)
@@ -907,55 +1009,62 @@ static void morse_dot11ah_s1g_to_beacon(struct ieee80211_vif *vif, struct sk_buf
 		spin_lock_bh(&cssid_list_lock);
 		item = morse_dot11ah_find_bssid(s1g_beacon->u.s1g_beacon.sa);
 		if (item)
-			item->fc_bss_bw_subfield = IEEE80211AH_GET_FC_BSS_BW(s1g_beacon->frame_control);
+			item->fc_bss_bw_subfield =
+				IEEE80211AH_GET_FC_BSS_BW(le16_to_cpu(s1g_beacon->frame_control));
 		else
 			spin_unlock_bh(&cssid_list_lock);
 	} else {
-
 		spin_lock_bh(&cssid_list_lock);
-		/* Try to find the SSID using source address */
+		/* Try to find the CSSID item using source address */
 		item = morse_dot11ah_find_bssid(s1g_beacon->u.s1g_beacon.sa);
-		if (!item && cssid_ptr)
-			item = morse_dot11ah_find_cssid(*(u32 *) cssid_ptr);
 
 		if (item) {
+			item->fc_bss_bw_subfield =
+				IEEE80211AH_GET_FC_BSS_BW(le16_to_cpu(s1g_beacon->frame_control));
 			/* Reparse for stored beacon */
 			if (morse_dot11ah_parse_ies(item->ies, item->ies_len, ies_mask) < 0) {
 				dot11ah_warn("Failed to parse stored beacon\n");
 				dot11ah_hexdump_warn("IEs:", item->ies, item->ies_len);
 			}
 
+			/* If an SSID/Mesh ID element was not found, the beacon forwarded to
+			 * mac80211 and wpa_supplicant will not have a valid SSID. Drop the
+			 * frame to avoid generating the wrong scan results.
+			 */
+			if (!ies_mask->ies[network_id_eid].ptr) {
+				frame_good = false;
+				kfree(beacon);
+				goto exit;
+			}
+
 			/* Overwrite history TIM with actual one */
 			ies_mask->ies[WLAN_EID_TIM].ptr = (u8 *)updated_vals.tim_ie;
 			ies_mask->ies[WLAN_EID_TIM].len = updated_vals.tim_len;
-
 			/* Overwrite capab_info from stored */
-			if (ies_mask->ies[WLAN_EID_S1G_BCN_COMPAT].ptr != NULL) {
-				struct dot11ah_s1g_beacon_compatibility_ie *s1g_bcn_comp =
-					(struct dot11ah_s1g_beacon_compatibility_ie *) ies_mask->ies[WLAN_EID_S1G_BCN_COMPAT].ptr;
-
+			s1g_bcn_comp = (struct dot11ah_s1g_bcn_compat_ie *)
+						ies_mask->ies[WLAN_EID_S1G_BCN_COMPAT].ptr;
+			if (s1g_bcn_comp)
 				updated_vals.capab_info = s1g_bcn_comp->information;
-			} else
-				updated_vals.capab_info = item->capab_info;
+			else
+				updated_vals.capab_info = cpu_to_le16(item->capab_info);
 		} else {
 			spin_unlock_bh(&cssid_list_lock);
 		}
 	}
 
 	/* Overwrite bcn_int from stored */
-	if (ies_mask->ies[WLAN_EID_S1G_SHORT_BCN_INTERVAL].ptr != NULL) {
-		struct dot11ah_short_beacon_ie *s1g_short_bcn = (struct dot11ah_short_beacon_ie *)ies_mask->ies[WLAN_EID_S1G_SHORT_BCN_INTERVAL].ptr;
 
+	s1g_bcn_comp = (struct dot11ah_s1g_bcn_compat_ie *)
+						ies_mask->ies[WLAN_EID_S1G_BCN_COMPAT].ptr;
+	s1g_short_bcn = (struct dot11ah_short_beacon_ie *)
+						ies_mask->ies[WLAN_EID_S1G_SHORT_BCN_INTERVAL].ptr;
+	if (s1g_short_bcn)
 		updated_vals.bcn_int = s1g_short_bcn->short_beacon_int;
-	} else if (ies_mask->ies[WLAN_EID_S1G_BCN_COMPAT].ptr != NULL) {
-		struct dot11ah_s1g_beacon_compatibility_ie *s1g_bcn_comp = (struct dot11ah_s1g_beacon_compatibility_ie *) ies_mask->ies[WLAN_EID_S1G_BCN_COMPAT].ptr;
-
+	else if (s1g_bcn_comp)
 		updated_vals.bcn_int = s1g_bcn_comp->beacon_interval;
-	}
 
-	/* Update beacon interval in the cssid item */
-	if (item)
-		item->beacon_int = updated_vals.bcn_int;
+	if (item) /* Update bcn interval in the cssid item */
+		item->beacon_int = le16_to_cpu(updated_vals.bcn_int);
 
 	beacon->frame_control = cpu_to_le16(IEEE80211_FTYPE_MGMT) |
 		cpu_to_le16(IEEE80211_STYPE_BEACON);
@@ -966,11 +1075,10 @@ static void morse_dot11ah_s1g_to_beacon(struct ieee80211_vif *vif, struct sk_buf
 	/* Update capab_info and copy other fields */
 	beacon->u.beacon.capab_info = updated_vals.capab_info;
 	beacon->u.beacon.beacon_int = updated_vals.bcn_int;
-	beacon->u.beacon.timestamp = s1g_beacon->u.s1g_beacon.timestamp;
+	beacon->u.beacon.timestamp = cpu_to_le64(le32_to_cpu(s1g_beacon->u.s1g_beacon.timestamp));
 
 	pos = beacon->u.beacon.variable;
 
-	/* Insert SSID */
 	pos = morse_dot11_insert_ssid_ie(pos, ies_mask);
 	/* NULL SSID pointer before calling `morse_dot11ah_insert_required_rx_ie()`.
 	 * as it is already inserted with the function call
@@ -980,14 +1088,15 @@ static void morse_dot11ah_s1g_to_beacon(struct ieee80211_vif *vif, struct sk_buf
 	 */
 	ies_mask->ies[WLAN_EID_SSID].ptr = NULL;
 
+	pos = morse_dot11_insert_rsn_and_rsnx_ie(pos, &updated_vals, ies_mask);
 	pos = morse_dot11_insert_ht_and_vht_ie(pos, rxs, ies_mask);
 	pos = morse_dot11ah_insert_required_rx_ie(ies_mask, pos, false);
 
-	if (ies_mask->ies[WLAN_EID_EXT_CHANSWITCH_ANN].ptr && mors_if->is_sta_assoc)
+	if (ies_mask->ies[WLAN_EID_EXT_CHANSWITCH_ANN].ptr && mors_vif->is_sta_assoc)
 		pos = morse_dot11ah_convert_ecsa_info_to_5g(beacon->u.beacon.variable,
-										 (pos - beacon->u.beacon.variable), pos);
+							    (pos - beacon->u.beacon.variable), pos);
 
-	/* Set the actual length, if everything went alright this is redundant */
+	/* Set the actual length. If everything went all right, this is redundant. */
 	beacon_len = (pos - (u8 *)beacon);
 	if (skb->len < beacon_len)
 		skb_put(skb, beacon_len - skb->len);
@@ -996,26 +1105,30 @@ static void morse_dot11ah_s1g_to_beacon(struct ieee80211_vif *vif, struct sk_buf
 	kfree(beacon);
 
 	skb_trim(skb, beacon_len);
-
 exit:
 	if (item)
 		spin_unlock_bh(&cssid_list_lock);
+
+	/* Free the allocated IEs memory */
+	kfree(updated_vals.cssid_ies);
 
 	if (!frame_good)
 		skb_trim(skb, 0);
 }
 
-static int morse_dot11ah_s1g_to_probe_req_size(struct ieee80211_vif *vif, struct sk_buff *skb, struct dot11ah_ies_mask *ies_mask)
+static int morse_dot11ah_s1g_to_probe_req_size(struct ieee80211_vif *vif, struct sk_buff *skb,
+					       struct dot11ah_ies_mask *ies_mask)
 {
 	const bool include_ht_vht = false;
 	const bool include_ssid = false;
 	const bool include_mesh_id = true;
 	const bool check_wmm = false;
-	struct ieee80211_mgmt *s1g_probe_req = (struct ieee80211_mgmt *) skb->data;
+	struct ieee80211_mgmt *s1g_probe_req = (struct ieee80211_mgmt *)skb->data;
 	u8 *s1g_ies = s1g_probe_req->u.probe_req.variable;
 	int header_length = s1g_ies - skb->data;
 	int probe_req_len;
-	/* Initially, the size equals to the incoming header length */
+
+	/* Initially, size equals incoming header length */
 	probe_req_len = header_length;
 	if (ies_mask->ies[WLAN_EID_SSID].ptr)
 		probe_req_len += ies_mask->ies[WLAN_EID_SSID].len + 2;
@@ -1029,11 +1142,11 @@ static int morse_dot11ah_s1g_to_probe_req_size(struct ieee80211_vif *vif, struct
 	return probe_req_len;
 }
 
-static void morse_dot11ah_s1g_to_probe_req(
-	struct ieee80211_vif *vif, struct sk_buff *skb, int length_11n, struct dot11ah_ies_mask *ies_mask)
+static void morse_dot11ah_s1g_to_probe_req(struct ieee80211_vif *vif, struct sk_buff *skb,
+					   int length_11n, struct dot11ah_ies_mask *ies_mask)
 {
 	struct ieee80211_mgmt *probe_req;
-	struct ieee80211_mgmt *s1g_probe_req = (struct ieee80211_mgmt *) skb->data;
+	struct ieee80211_mgmt *s1g_probe_req = (struct ieee80211_mgmt *)skb->data;
 	u8 *s1g_ies = s1g_probe_req->u.probe_req.variable;
 	int header_length = s1g_ies - skb->data;
 	u8 *pos;
@@ -1043,7 +1156,8 @@ static void morse_dot11ah_s1g_to_probe_req(
 		goto exit;
 
 	probe_req = kmalloc(length_11n, GFP_KERNEL);
-	BUG_ON(!probe_req);
+	if (!probe_req)
+		goto exit;
 
 	memset(probe_req, 0, length_11n);
 	frame_good = true;
@@ -1082,9 +1196,10 @@ exit:
 		skb_trim(skb, 0);
 }
 
-static int morse_dot11ah_s1g_to_probe_resp_size(struct ieee80211_vif *vif, struct sk_buff *skb, struct dot11ah_ies_mask *ies_mask)
+static int morse_dot11ah_s1g_to_probe_resp_size(struct ieee80211_vif *vif, struct sk_buff *skb,
+						struct dot11ah_ies_mask *ies_mask)
 {
-	struct ieee80211_mgmt *s1g_probe_resp = (struct ieee80211_mgmt *) skb->data;
+	struct ieee80211_mgmt *s1g_probe_resp = (struct ieee80211_mgmt *)skb->data;
 	u8 *s1g_ies = s1g_probe_resp->u.probe_resp.variable;
 	int header_length = s1g_ies - skb->data;
 	int probe_resp_len;
@@ -1093,26 +1208,25 @@ static int morse_dot11ah_s1g_to_probe_resp_size(struct ieee80211_vif *vif, struc
 	const bool include_mesh_id = true;
 	const bool check_wmm = false;
 
-	/* Initially, the size equals to the incoming header length */
+	/* Initially, size equals incoming header length */
 	probe_resp_len = header_length;
 
 	probe_resp_len += morse_dot11_required_rx_ies_size(ies_mask,
 		include_ht_vht, include_ssid, include_mesh_id, check_wmm);
 
-	/* Note: The following parameters should be stripped if they exist, but
-	 * in the current implementation we only insert the elements we are
-	 * interested in. So by default they will not be added. For reference,
-	 * WLAN_EID_EDCA_PARAM_SET
+	/* Note: The following parameters should be stripped if they exist, but in the current
+	 * implementation we only insert the elements we are interested in. So by default they will
+	 * not be added. For reference, WLAN_EID_EDCA_PARAM_SET
 	 */
 
 	return probe_resp_len;
 }
 
-static void morse_dot11ah_s1g_to_probe_resp(
-	struct ieee80211_vif *vif, struct sk_buff *skb, int length_11n, struct dot11ah_ies_mask *ies_mask)
+static void morse_dot11ah_s1g_to_probe_resp(struct ieee80211_vif *vif, struct sk_buff *skb,
+					    int length_11n, struct dot11ah_ies_mask *ies_mask)
 {
 	struct ieee80211_mgmt *probe_resp;
-	struct ieee80211_mgmt *s1g_probe_resp = (struct ieee80211_mgmt *) skb->data;
+	struct ieee80211_mgmt *s1g_probe_resp = (struct ieee80211_mgmt *)skb->data;
 	struct ieee80211_rx_status *rxs = IEEE80211_SKB_RXCB(skb);
 	u8 *s1g_ies = s1g_probe_resp->u.probe_resp.variable;
 	int header_length = s1g_ies - skb->data;
@@ -1120,6 +1234,8 @@ static void morse_dot11ah_s1g_to_probe_resp(
 	u8 *pos;
 	u8 *da;
 	bool frame_good = false;
+	struct dot11ah_short_beacon_ie *s1g_short_bcn = (struct dot11ah_short_beacon_ie *)
+						ies_mask->ies[WLAN_EID_S1G_SHORT_BCN_INTERVAL].ptr;
 
 	if (length_11n <= 0)
 		goto exit;
@@ -1134,20 +1250,24 @@ static void morse_dot11ah_s1g_to_probe_resp(
 		memcpy(da, vif->addr, ETH_ALEN);
 
 	/* SW-2241: Restore short slot time bit for 80211g compatibility. */
-	s1g_probe_resp->u.probe_resp.capab_info |= WLAN_CAPABILITY_SHORT_SLOT_TIME;
+	s1g_probe_resp->u.probe_resp.capab_info |= cpu_to_le16(WLAN_CAPABILITY_SHORT_SLOT_TIME);
 
 	/* Create/Update the S1G IES for this cssid/bssid entry */
-	morse_dot11ah_store_cssid(ies_mask, s1g_probe_resp->u.probe_resp.capab_info,
-		s1g_ies, s1g_ies_len, s1g_probe_resp->bssid);
+	morse_dot11ah_store_cssid(ies_mask,
+				  le16_to_cpu(s1g_probe_resp->u.probe_resp.capab_info),
+				  s1g_ies, s1g_ies_len, s1g_probe_resp->bssid, NULL);
 
 	probe_resp = kmalloc(length_11n, GFP_KERNEL);
-	BUG_ON(!probe_resp);
+	if (!probe_resp)
+		goto exit;
 
 	memset(probe_resp, 0, length_11n);
 	frame_good = true;
 
 	/* Fill in the new probe request header, copied from incoming frame */
 	memcpy(probe_resp, s1g_probe_resp, header_length);
+	if (s1g_short_bcn)
+		probe_resp->u.probe_resp.beacon_int = s1g_short_bcn->short_beacon_int;
 
 	pos = probe_resp->u.probe_resp.variable;
 
@@ -1197,13 +1317,14 @@ void morse_dot11ah_s1g_to_probe_resp_ies(u8 *ies_11n, int length_11n,
 	pos = ies_11n;
 	pos = morse_dot11ah_insert_required_rx_ie(ies_mask, pos, check_wmm);
 	pos = morse_dot11_insert_ht_and_vht_ie(pos, rxs, ies_mask);
-	BUG_ON(pos > ies_11n + length_11n);
+	WARN_ON_ONCE(pos > ies_11n + length_11n);
 }
 EXPORT_SYMBOL(morse_dot11ah_s1g_to_probe_resp_ies);
 
-static int morse_dot11ah_s1g_to_assoc_req_size(struct ieee80211_vif *vif, struct sk_buff *skb, struct dot11ah_ies_mask *ies_mask)
+static int morse_dot11ah_s1g_to_assoc_req_size(struct ieee80211_vif *vif, struct sk_buff *skb,
+					       struct dot11ah_ies_mask *ies_mask)
 {
-	struct ieee80211_mgmt *s1g_assoc_req = (struct ieee80211_mgmt *) skb->data;
+	struct ieee80211_mgmt *s1g_assoc_req = (struct ieee80211_mgmt *)skb->data;
 	u8 *s1g_ies = ieee80211_is_assoc_req(s1g_assoc_req->frame_control) ?
 		s1g_assoc_req->u.assoc_req.variable :
 		s1g_assoc_req->u.reassoc_req.variable;
@@ -1214,8 +1335,7 @@ static int morse_dot11ah_s1g_to_assoc_req_size(struct ieee80211_vif *vif, struct
 	const bool include_mesh_id = true;
 	const bool check_wmm = false;
 
-	/* Initially, the size equals to the incoming header length */
-	assoc_req_len = header_length;
+	assoc_req_len = header_length; /* Initially, size equals the incoming header length */
 
 	assoc_req_len += morse_dot11_required_rx_ies_size(ies_mask,
 		include_ht_vht, include_ssid, include_mesh_id, check_wmm);
@@ -1224,11 +1344,11 @@ static int morse_dot11ah_s1g_to_assoc_req_size(struct ieee80211_vif *vif, struct
 	return assoc_req_len;
 }
 
-static void morse_dot11ah_s1g_to_assoc_req(
-	struct ieee80211_vif *vif, struct sk_buff *skb, int length_11n, struct dot11ah_ies_mask *ies_mask)
+static void morse_dot11ah_s1g_to_assoc_req(struct ieee80211_vif *vif, struct sk_buff *skb,
+					   int length_11n, struct dot11ah_ies_mask *ies_mask)
 {
 	struct ieee80211_mgmt *assoc_req;
-	struct ieee80211_mgmt *s1g_assoc_req = (struct ieee80211_mgmt *) skb->data;
+	struct ieee80211_mgmt *s1g_assoc_req = (struct ieee80211_mgmt *)skb->data;
 	struct ieee80211_rx_status *rxs = IEEE80211_SKB_RXCB(skb);
 	u8 *s1g_ies = ieee80211_is_assoc_req(s1g_assoc_req->frame_control) ?
 		s1g_assoc_req->u.assoc_req.variable :
@@ -1245,7 +1365,8 @@ static void morse_dot11ah_s1g_to_assoc_req(
 		goto exit;
 
 	assoc_req = kmalloc(length_11n, GFP_KERNEL);
-	BUG_ON(!assoc_req);
+	if (!assoc_req)
+		goto exit;
 
 	memset(assoc_req, 0, length_11n);
 	frame_good = true;
@@ -1268,7 +1389,7 @@ static void morse_dot11ah_s1g_to_assoc_req(
 	pos = morse_dot11_insert_ht_and_vht_ie(pos, rxs, ies_mask);
 
 	/* This must be last */
-	if (ies_mask->fils_data != NULL)
+	if (ies_mask->fils_data)
 		pos = morse_dot11_insert_ie_no_header(pos, ies_mask->fils_data,
 								ies_mask->fils_data_len);
 
@@ -1287,7 +1408,8 @@ exit:
 		skb_trim(skb, 0);
 }
 
-static int morse_dot11ah_s1g_to_assoc_resp_size(struct ieee80211_vif *vif, struct sk_buff *skb, struct dot11ah_ies_mask *ies_mask)
+static int morse_dot11ah_s1g_to_assoc_resp_size(struct ieee80211_vif *vif, struct sk_buff *skb,
+						struct dot11ah_ies_mask *ies_mask)
 {
 	struct ieee80211_mgmt *assoc_resp;
 	struct morse_dot11ah_s1g_assoc_resp *s1g_assoc_resp =
@@ -1315,12 +1437,11 @@ static int morse_dot11ah_s1g_to_assoc_resp_size(struct ieee80211_vif *vif, struc
 	 * interested in. So by default they will not be added. For reference,
 	 * WLAN_EID_EDCA_PARAM_SET
 	 */
-
 	return assoc_resp_len;
 }
 
-static void morse_dot11ah_s1g_to_assoc_resp(
-	struct ieee80211_vif *vif, struct sk_buff *skb, int length_11n, struct dot11ah_ies_mask *ies_mask)
+static void morse_dot11ah_s1g_to_assoc_resp(struct ieee80211_vif *vif, struct sk_buff *skb,
+					    int length_11n, struct dot11ah_ies_mask *ies_mask)
 {
 	struct ieee80211_mgmt *assoc_resp;
 	struct morse_dot11ah_s1g_assoc_resp *s1g_assoc_resp =
@@ -1330,22 +1451,24 @@ static void morse_dot11ah_s1g_to_assoc_resp(
 	int header_length = s1g_ies - skb->data;
 	u8 *pos;
 	bool frame_good = false;
-	struct morse_vif *mors_if = (struct morse_vif *)vif->drv_priv;
+	struct morse_vif *mors_vif = (struct morse_vif *)vif->drv_priv;
 	struct morse_dot11ah_cssid_item *bssid_item = NULL;
-	u8 *pri_bw_mhz = &(mors_if->custom_configs->channel_info.pri_bw_mhz);
+	u8 *pri_bw_mhz = &mors_vif->custom_configs->channel_info.pri_bw_mhz;
 
 	if (length_11n <= 0)
 		goto exit;
 
 	assoc_resp = kmalloc(length_11n, GFP_KERNEL);
-	BUG_ON(!assoc_resp);
+	if (!assoc_resp)
+		goto exit;
 
 	memset(assoc_resp, 0, length_11n);
 	frame_good = true;
 
 	/* Fill in the new association request header, copied from incoming frame */
 	memcpy(assoc_resp, s1g_assoc_resp, header_length);
-	assoc_resp->u.assoc_resp.aid = *((u16 *)&ies_mask->ies[WLAN_EID_AID_RESPONSE].ptr[0]);
+	assoc_resp->u.assoc_resp.aid =
+		cpu_to_le16(*((u16 *)&ies_mask->ies[WLAN_EID_AID_RESPONSE].ptr[0]));
 
 	spin_lock_bh(&cssid_list_lock);
 	bssid_item = morse_dot11ah_find_bssid(assoc_resp->bssid);
@@ -1369,7 +1492,7 @@ static void morse_dot11ah_s1g_to_assoc_resp(
 	pos = morse_dot11_insert_ht_and_vht_ie(pos, rxs, ies_mask);
 
 	/* This must be last */
-	if (ies_mask->fils_data != NULL)
+	if (ies_mask->fils_data)
 		pos = morse_dot11_insert_ie_no_header(pos, ies_mask->fils_data,
 								ies_mask->fils_data_len);
 
@@ -1394,6 +1517,7 @@ exit:
 		skb_trim(skb, 0);
 }
 
+#if !defined(MORSE_MAC80211_S1G_FEATURE_NDP_BLOCKACK)
 static void morse_dot11ah_s1g_to_blockack(struct ieee80211_vif *vif, struct sk_buff *skb)
 {
 	struct ieee80211_mgmt *back = (struct ieee80211_mgmt *)skb->data;
@@ -1415,13 +1539,14 @@ static void morse_dot11ah_s1g_to_blockack(struct ieee80211_vif *vif, struct sk_b
 		break;
 	}
 }
+#endif
 
 /* Calculate the size of Mesh Peering Management (MPM) frame size Including HT/VHT IEs */
 static int morse_dot11ah_s1g_to_mpm_frame_size(struct ieee80211_vif *vif,
 			struct sk_buff *skb,
 			struct dot11ah_ies_mask *ies_mask)
 {
-	struct ieee80211_mgmt *s1g_mpm_frm = (struct ieee80211_mgmt *) skb->data;
+	struct ieee80211_mgmt *s1g_mpm_frm = (struct ieee80211_mgmt *)skb->data;
 	u8 *s1g_ies = morse_dot11_mpm_frame_ies(s1g_mpm_frm);
 	int header_length = s1g_ies - skb->data;
 	int s1g_ies_len = skb->len - header_length;
@@ -1436,10 +1561,10 @@ static int morse_dot11ah_s1g_to_mpm_frame_size(struct ieee80211_vif *vif,
 
 	ampe_len = morse_dot11_get_mpm_ampe_len(skb);
 
-	/* Note: Supplicant adds AMPE (Authenticated Mesh Peering Exchange) block, which is encrypted
-	 * IE after the MIC IE. AMPE IE block is keys data encrypted and added at the end of frame just
-	 * after MIC IE. Since AMPE is not in Std IE format, parsing of ies will throw an error.
-	 * Reduce the AMPE Len to avoid IE parsing error and restore after parsing
+	/* Note: Supplicant adds AMPE (Authenticated Mesh Peering Exchange) block, which is
+	 * encrypted IE after the MIC IE. AMPE IE block is keys data encrypted and added at the end
+	 * of frame just after MIC IE. Since AMPE is not in Std IE format, parsing of ies will throw
+	 * an error. Reduce the AMPE Len to avoid IE parsing error and restore after parsing.
 	 */
 	s1g_ies_len -= ampe_len;
 
@@ -1454,11 +1579,11 @@ static int morse_dot11ah_s1g_to_mpm_frame_size(struct ieee80211_vif *vif,
 }
 
 /* Convert Mesh Peering Management (MPM) frame to 11n i.e. Remove S1G IEs & add HT/VHT IEs */
-static void morse_dot11ah_s1g_to_mpm_frame(
-	struct ieee80211_vif *vif, struct sk_buff *skb, int length_11n, struct dot11ah_ies_mask *ies_mask)
+static void morse_dot11ah_s1g_to_mpm_frame(struct ieee80211_vif *vif, struct sk_buff *skb,
+					   int length_11n, struct dot11ah_ies_mask *ies_mask)
 {
 	struct ieee80211_mgmt *mesh_peering_frame;
-	struct ieee80211_mgmt *s1g_mesh_peering_frame = (struct ieee80211_mgmt *) skb->data;
+	struct ieee80211_mgmt *s1g_mesh_peering_frame = (struct ieee80211_mgmt *)skb->data;
 	struct ieee80211_rx_status *rxs = IEEE80211_SKB_RXCB(skb);
 	u8 *s1g_ies = morse_dot11_mpm_frame_ies(s1g_mesh_peering_frame);
 	int header_length = s1g_ies - skb->data;
@@ -1469,7 +1594,7 @@ static void morse_dot11ah_s1g_to_mpm_frame(
 	u8 *mic_ie;
 
 	/* Verify min size: action frame size + action code(1byte) + capab info(2bytes) */
-	if ((length_11n <= 0) || (length_11n < IEEE80211_MIN_ACTION_SIZE + 3))
+	if (length_11n <= 0 || length_11n < IEEE80211_MIN_ACTION_SIZE + 3)
 		goto exit;
 
 	ampe_len = morse_dot11_get_mpm_ampe_len(skb);
@@ -1479,7 +1604,8 @@ static void morse_dot11ah_s1g_to_mpm_frame(
 	s1g_ies_len -= ampe_len;
 
 	mesh_peering_frame = kmalloc(length_11n, GFP_KERNEL);
-	BUG_ON(!mesh_peering_frame);
+	if (!mesh_peering_frame)
+		goto exit;
 
 	memset(mesh_peering_frame, 0, length_11n);
 	frame_good = true;
@@ -1526,8 +1652,8 @@ exit:
 		skb_trim(skb, 0);
 }
 
-int morse_dot11ah_s1g_to_11n_rx_packet_size(
-	struct ieee80211_vif *vif, struct sk_buff *skb, struct dot11ah_ies_mask *ies_mask)
+int morse_dot11ah_s1g_to_11n_rx_packet_size(struct ieee80211_vif *vif, struct sk_buff *skb,
+					    struct dot11ah_ies_mask *ies_mask)
 {
 	int size;
 	struct ieee80211_hdr *hdr;
@@ -1548,15 +1674,15 @@ int morse_dot11ah_s1g_to_11n_rx_packet_size(
 	else if (ieee80211_is_probe_resp(hdr->frame_control))
 		size = morse_dot11ah_s1g_to_probe_resp_size(vif, skb, ies_mask);
 	else if (ieee80211_is_action(hdr->frame_control) &&
-		morse_dot11_is_mpm_frame((struct ieee80211_mgmt *) hdr))
+		morse_dot11_is_mpm_frame((struct ieee80211_mgmt *)hdr))
 		size = morse_dot11ah_s1g_to_mpm_frame_size(vif, skb, ies_mask);
 
 	return size;
 }
 EXPORT_SYMBOL(morse_dot11ah_s1g_to_11n_rx_packet_size);
 
-void morse_dot11ah_s1g_to_11n_rx_packet(
-	struct ieee80211_vif *vif, struct sk_buff *skb, int length_11n, struct dot11ah_ies_mask *ies_mask)
+void morse_dot11ah_s1g_to_11n_rx_packet(struct ieee80211_vif *vif, struct sk_buff *skb,
+					int length_11n, struct dot11ah_ies_mask *ies_mask)
 {
 	struct ieee80211_hdr *hdr;
 
@@ -1571,10 +1697,12 @@ void morse_dot11ah_s1g_to_11n_rx_packet(
 		if (ieee80211_has_protected(hdr->frame_control))
 			mgmt = (struct ieee80211_mgmt *)(skb->data + IEEE80211_CCMP_HDR_LEN);
 
-		if (mgmt->u.action.category == WLAN_CATEGORY_BACK)
-			morse_dot11ah_s1g_to_blockack(vif, skb);
-		else if (morse_dot11_is_mpm_frame(mgmt))
+		if (morse_dot11_is_mpm_frame(mgmt))
 			morse_dot11ah_s1g_to_mpm_frame(vif, skb, length_11n, ies_mask);
+#if !defined(MORSE_MAC80211_S1G_FEATURE_NDP_BLOCKACK)
+		else if (mgmt->u.action.category == WLAN_CATEGORY_BACK)
+			morse_dot11ah_s1g_to_blockack(vif, skb);
+#endif
 	}
 	if (ieee80211_is_s1g_beacon(hdr->frame_control))
 		morse_dot11ah_s1g_to_beacon(vif, skb, length_11n, ies_mask);

@@ -1,5 +1,7 @@
 /*
- * Copyright 2022 Morse Micro.
+ * Copyright 2022 Morse Micro
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
  *
  */
 
@@ -8,28 +10,50 @@
 #include "morse.h"
 #include "mac.h"
 #include "rc.h"
+#include "debug.h"
 #include "mmrc-submodule/src/core/mmrc.h"
 
-void morse_print_station_stats(struct morse_sta *msta, struct seq_file *file)
+struct station_stats_iter {
+	const struct ieee80211_vif *on_vif;
+	struct seq_file *file;
+};
+
+static void morse_print_station_stats(void *data, struct ieee80211_sta *sta)
 {
+	struct station_stats_iter *iter_data = data;
+	struct seq_file *file = iter_data->file;
 	u32 last_tx_rate_kbps;
 	u32 last_rx_rate_kbps;
+	struct morse_sta *msta = (struct morse_sta *)sta->drv_priv;
+	struct morse_skb_rx_status *status;
 
-	msta->last_sta_rx_rate.guard =
-		morse_ratecode_sgi_get(msta->last_rx_status.morse_ratecode);
-	msta->last_sta_rx_rate.flags =
-		morse_ratecode_rts_get(msta->last_rx_status.morse_ratecode);
+	if (!msta) {
+		MORSE_WARN_ON(FEATURE_ID_DEFAULT, 1);
+		return;
+	}
+
+	if (msta->vif != iter_data->on_vif)
+		return;
+
+	status = &msta->last_rx.data_status;
+	if (!msta->last_rx.is_data_set) {
+		seq_printf(file, "Mesh Peer link %pM (rc unknown)\n", msta->addr);
+		return;
+	}
+
+	msta->last_sta_rx_rate.guard = morse_ratecode_sgi_get(status->morse_ratecode);
+	msta->last_sta_rx_rate.flags = morse_ratecode_rts_get(status->morse_ratecode);
 	msta->last_sta_rx_rate.rate =
-		morse_ratecode_mcs_index_get(msta->last_rx_status.morse_ratecode);
+	    morse_ratecode_mcs_index_get(status->morse_ratecode);
 	msta->last_sta_rx_rate.ss =
-		morse_ratecode_nss_index_get(msta->last_rx_status.morse_ratecode);
+	    morse_ratecode_nss_index_get(status->morse_ratecode);
 	msta->last_sta_rx_rate.bw =
-		morse_ratecode_bw_index_get(msta->last_rx_status.morse_ratecode);
+	    morse_ratecode_bw_index_get(status->morse_ratecode);
 
 	last_tx_rate_kbps =
-		BPS_TO_KBPS(mmrc_calculate_theoretical_throughput(msta->last_sta_tx_rate));
+	    BPS_TO_KBPS(mmrc_calculate_theoretical_throughput(msta->last_sta_tx_rate));
 	last_rx_rate_kbps =
-		BPS_TO_KBPS(mmrc_calculate_theoretical_throughput(msta->last_sta_rx_rate));
+	    BPS_TO_KBPS(mmrc_calculate_theoretical_throughput(msta->last_sta_rx_rate));
 
 	seq_printf(file, "Mesh Peer link %pM\n", msta->addr);
 	seq_printf(file,
@@ -46,7 +70,7 @@ void morse_print_station_stats(struct morse_sta *msta, struct seq_file *file)
 		   morse_ratecode_bw_index_to_s1g_bw_mhz(msta->last_sta_rx_rate.bw),
 		   msta->last_sta_rx_rate.ss,
 		   msta->last_sta_rx_rate.guard ? "short GI" : "long GI");
-	seq_printf(file, "    RSSI: %d dBm\n", (s8)le16_to_cpu(msta->last_rx_status.rssi));
+	seq_printf(file, "    RSSI: %d dBm\n", (s8)le16_to_cpu(status->rssi));
 }
 
 static int mesh_stats_read(struct seq_file *file, void *data)
@@ -55,25 +79,17 @@ static int mesh_stats_read(struct seq_file *file, void *data)
 	int vif_id;
 
 	for (vif_id = 0; vif_id < mors->max_vifs; vif_id++) {
-		struct ieee80211_vif *vif = mors->vif[vif_id];
-		struct list_head *morse_sta_list;
-		struct list_head *pos;
-		struct morse_vif *mors_if;
+		struct ieee80211_vif *vif = morse_get_vif_from_vif_id(mors, vif_id);
+		struct station_stats_iter iter_data = {
+			.on_vif = vif,
+			.file = file,
+		};
 
 		if (!vif || vif->type != NL80211_IFTYPE_MESH_POINT)
 			continue;
 
-		mors_if = ieee80211_vif_to_morse_vif(vif);
-		morse_sta_list = &mors_if->ap->stas;
-
 		seq_printf(file, "%s: Peer Stats\n", morse_vif_name(vif));
-		rcu_read_lock();
-		list_for_each(pos, morse_sta_list) {
-			struct morse_sta *msta  = list_entry(pos, struct morse_sta, list);
-
-			morse_print_station_stats(msta, file);
-		}
-		rcu_read_unlock();
+		ieee80211_iterate_stations_atomic(mors->hw, morse_print_station_stats, &iter_data);
 	}
 	return 0;
 }
@@ -85,10 +101,21 @@ static int stats_read(struct seq_file *file, void *data)
 	struct mmrc_table *tb;
 	const struct mmrc_stats_table *rate_stats;
 	struct mmrc_rate ratei;
-	u16 i, bw;
+	u16 i, col_idx, bw;
 	u32 total_sent_packets = 0;
 	u16 caps_size;
 	u32 avg_throughput;
+
+	const char *const header[] = {
+		"                     --------------Rate--------------", "  Throughput",
+		" Probability", " ---------Last---------", " ---------Total---------",
+		" ----MPDU-----"
+	};
+	const char *const cols[] = {
+		" BW  ", "Guard", "Evidence", "Selection", "MCS  ", "SS", "Index", "Airtime",
+		" Max ", " Avg ", "    Average", "Retry", "Success", " Attempt", "    Success",
+		"    Attempt", "Success", " Fail"
+	};
 
 	spin_lock_bh(&mors->mrc.lock);
 	list_for_each(pos, &mors->mrc.stas) {
@@ -98,75 +125,84 @@ static int stats_read(struct seq_file *file, void *data)
 		tb = mrc_sta->tb;
 		caps_size = rows_from_sta_caps(&tb->caps);
 
-		seq_puts(file, "\nMorse Micro S1G RC Algorithm Statistics:\n");
-		seq_printf(file, "Peer %pM\n", sta->addr);
-		seq_puts(file, "   bw   guard evid rate_sel mcs#/ss index airtime TP(max)  TP(avg) ");
-		seq_puts(file, "prob last_rty last_suc last_att  tot_suc  tot_att mpdu_suc mpdu_fail\n");
+		seq_puts(file, "\nMorse Micro S1G RC Algorithm Statistics\n");
+		seq_printf(file, "Peer: %pM\n", sta->addr);
+
+		for (i = 0; i < ARRAY_SIZE(header); i++)
+			seq_printf(file, "%s", header[i]);
+		seq_puts(file, "\n");
+		for (i = 0; i < ARRAY_SIZE(cols); i++)
+			seq_printf(file, "%s ", cols[i]);
+		seq_puts(file, "\n");
+
 		for (i = 0; i < caps_size; i++) {
+			col_idx = 0;
 			ratei = get_rate_row(tb, i);
-			if (!validate_rate(&ratei) || (i != ratei.index))
+			if (!validate_rate(tb, &ratei) || i != ratei.index)
 				continue;
 
 			rate_stats = &tb->table[ratei.index];
 
 			bw = ratei.bw == MMRC_BW_2MHZ ? 2 :
-				 ratei.bw == MMRC_BW_4MHZ ? 4 :
-				 ratei.bw == MMRC_BW_8MHZ ? 8 :
-				 ratei.bw == MMRC_BW_16MHZ ? 16 : 1;
-			seq_printf(file, " %2uMHz ", bw);
-			seq_printf(file, "  %cGI",
-						  ratei.guard == MMRC_GUARD_SHORT ? 'S' : 'L');
-			seq_printf(file, "   %-4d ", rate_stats->evidence);
+			    ratei.bw == MMRC_BW_4MHZ ? 4 :
+			    ratei.bw == MMRC_BW_8MHZ ? 8 : ratei.bw == MMRC_BW_16MHZ ? 16 : 1;
+			seq_printf(file, "%2uMHz ", bw);
+			col_idx++;
+			seq_printf(file, "%*s ", (int)strlen(cols[col_idx++]),
+					ratei.guard == MMRC_GUARD_SHORT ? "SGI" : "LGI");
+			seq_printf(file, "%*d ", (int)strlen(cols[col_idx++]),
+					rate_stats->evidence);
 
 			/* Display rate selection of last update */
-			if (ratei.index == tb->best_tp.index)
-				seq_puts(file, "A");
-			else
-				seq_puts(file, " ");
-			if (ratei.index == tb->second_tp.index)
-				seq_puts(file, "B");
-			else
-				seq_puts(file, " ");
-			if (ratei.index == tb->baseline.index)
-				seq_puts(file, "C");
-			else
-				seq_puts(file, " ");
-			if (ratei.index == tb->best_prob.index)
-				seq_puts(file, "P");
-			else
-				seq_puts(file, " ");
-			if (ratei.index == tb->current_lookaround_rate_index)
-				seq_puts(file, "L");
-			else
-				seq_puts(file, " ");
+			seq_printf(file, "    %c%c%c%c%c ",
+				ratei.index == tb->best_tp.index ? 'A' : ' ',
+				ratei.index == tb->second_tp.index ? 'B' : ' ',
+				ratei.index == tb->baseline.index ? 'C' : ' ',
+				ratei.index == tb->best_prob.index ? 'P' : ' ',
+				ratei.index == tb->current_lookaround_rate_index ? 'L' : ' '
+			);
+			col_idx++;
 
-			seq_printf(file, "   MCS%-2u/%1u", ratei.rate, ratei.ss + 1);
-			seq_printf(file, "%4u", ratei.index);
-			seq_printf(file, "%9u", get_tx_time(&ratei));
+			seq_printf(file, "MCS%-2u ", ratei.rate);
+			col_idx++;
+			seq_printf(file, "%*u ", (int)strlen(cols[col_idx++]), ratei.ss + 1);
+			seq_printf(file, "%*u ", (int)strlen(cols[col_idx++]), ratei.index);
+			seq_printf(file, "%*u ", (int)strlen(cols[col_idx++]), get_tx_time(&ratei));
 
 			/* Maximum TP for this rate */
-			seq_printf(file, "%4u.%02u",
-						  rate_stats->max_throughput / 1000000,
-						  rate_stats->max_throughput % 1000000 / 10000);
-			/* Running average TP for this rate */
-			avg_throughput = rate_stats->sum_throughput / rate_stats->avg_throughput_counter;
-			seq_printf(file, "%6u.%02u",
-						  avg_throughput / 1000000,
-						  avg_throughput % 1000000 / 10000);
+			seq_printf(file, "%2u.%02u ",
+				   rate_stats->max_throughput / 1000000,
+				   rate_stats->max_throughput % 1000000 / 10000);
+			col_idx++;
 
-			seq_printf(file, "%6u", rate_stats->prob);
-			seq_printf(file, "%7u", rate_stats->sent - rate_stats->sent_success);
-			seq_printf(file, "%9u", rate_stats->sent_success);
-			seq_printf(file, "%9u", rate_stats->sent);
-			seq_printf(file, "%11u", rate_stats->total_success);
-			seq_printf(file, "%9u", rate_stats->total_sent);
-			seq_printf(file, "%7u", rate_stats->back_mpdu_success);
-			seq_printf(file, "%9u\n", rate_stats->back_mpdu_failure);
+			/* Running average TP for this rate */
+			avg_throughput =
+			    rate_stats->sum_throughput / rate_stats->avg_throughput_counter;
+			seq_printf(file, "%2u.%02u ", avg_throughput / 1000000,
+				   avg_throughput % 1000000 / 10000);
+			col_idx++;
+
+			seq_printf(file, "%*u ", (int)strlen(cols[col_idx++]), rate_stats->prob);
+
+			seq_printf(file, "%*u ", (int)strlen(cols[col_idx++]),
+					rate_stats->sent - rate_stats->sent_success);
+			seq_printf(file, "%*u ", (int)strlen(cols[col_idx++]),
+					rate_stats->sent_success);
+			seq_printf(file, "%*u ", (int)strlen(cols[col_idx++]), rate_stats->sent);
+
+			seq_printf(file, "%*u ", (int)strlen(cols[col_idx++]),
+					rate_stats->total_success);
+			seq_printf(file, "%*u ", (int)strlen(cols[col_idx++]),
+					rate_stats->total_sent);
+			seq_printf(file, "%*u ", (int)strlen(cols[col_idx++]),
+					rate_stats->back_mpdu_success);
+			seq_printf(file, "%*u\n", (int)strlen(cols[col_idx++]),
+					rate_stats->back_mpdu_failure);
 			total_sent_packets += rate_stats->total_sent;
 		}
 		seq_printf(file,
-			"\n Amount of packets sent: %u including: %u look-around packets\n\n",
-				total_sent_packets - tb->total_lookaround, tb->total_lookaround);
+			   "\n Amount of packets sent: %u including: %u look-around packets\n\n",
+			   total_sent_packets - tb->total_lookaround, tb->total_lookaround);
 	}
 
 	spin_unlock_bh(&mors->mrc.lock);
@@ -174,8 +210,7 @@ static int stats_read(struct seq_file *file, void *data)
 	return 0;
 }
 
-static int
-stats_csv_read(struct seq_file *file, void *data)
+static int stats_csv_read(struct seq_file *file, void *data)
 {
 	struct morse *mors = dev_get_drvdata(file->private);
 	struct list_head *pos;
@@ -188,7 +223,8 @@ stats_csv_read(struct seq_file *file, void *data)
 
 	seq_puts(file, "bandwidth,guard,evidence,rate_selection,mcs,ss,index,airtime,");
 	seq_puts(file, "max_throughput,average_throughput,probability,last_retry,last_success,");
-	seq_puts(file, "last_attempts,total_success,total_attempts,mpdu_success,mpdu_failures,mac_address\n");
+	seq_puts(file,
+		 "last_attempts,total_success,total_attempts,mpdu_success,mpdu_failures,mac_address\n");
 
 	spin_lock_bh(&mors->mrc.lock);
 	list_for_each(pos, &mors->mrc.stas) {
@@ -198,19 +234,18 @@ stats_csv_read(struct seq_file *file, void *data)
 		tb = mrc_sta->tb;
 		caps_size = rows_from_sta_caps(&tb->caps);
 
-		for (i = 0; i < caps_size; i++)	{
+		for (i = 0; i < caps_size; i++) {
 			ratei = get_rate_row(tb, i);
-			rate_stats = &tb->table[ratei.index];
-			if (!validate_rate(&ratei))
+			if (!validate_rate(tb, &ratei) || i != ratei.index)
 				continue;
 
+			rate_stats = &tb->table[ratei.index];
+
 			bw = ratei.bw == MMRC_BW_2MHZ ? 2 :
-				 ratei.bw == MMRC_BW_4MHZ ? 4 :
-				 ratei.bw == MMRC_BW_8MHZ ? 8 :
-				 ratei.bw == MMRC_BW_16MHZ ? 16 : 1;
+			    ratei.bw == MMRC_BW_4MHZ ? 4 :
+			    ratei.bw == MMRC_BW_8MHZ ? 8 : ratei.bw == MMRC_BW_16MHZ ? 16 : 1;
 			seq_printf(file, "%uMHz", bw);
-			seq_printf(file, ",%cGI",
-				   ratei.guard == MMRC_GUARD_SHORT ? 'S' : 'L');
+			seq_printf(file, ",%cGI", ratei.guard == MMRC_GUARD_SHORT ? 'S' : 'L');
 			seq_printf(file, ",%d,", rate_stats->evidence);
 
 			/* Display rate selection of last update */
@@ -234,14 +269,13 @@ stats_csv_read(struct seq_file *file, void *data)
 				   rate_stats->max_throughput / 1000000,
 				   rate_stats->max_throughput % 1000000 / 10000);
 			/* Average TP for this rate */
-			avg_throughput = rate_stats->sum_throughput / rate_stats->avg_throughput_counter;
-			seq_printf(file, ",%u.%u",
-				   avg_throughput / 1000000,
+			avg_throughput =
+			    rate_stats->sum_throughput / rate_stats->avg_throughput_counter;
+			seq_printf(file, ",%u.%u", avg_throughput / 1000000,
 				   avg_throughput % 1000000 / 10000);
 
 			seq_printf(file, ",%u", rate_stats->prob);
-			seq_printf(file, ",%u",
-				   rate_stats->sent - rate_stats->sent_success);
+			seq_printf(file, ",%u", rate_stats->sent - rate_stats->sent_success);
 			seq_printf(file, ",%u", rate_stats->sent_success);
 			seq_printf(file, ",%u", rate_stats->sent);
 			seq_printf(file, ",%u", rate_stats->total_success);
@@ -258,7 +292,7 @@ stats_csv_read(struct seq_file *file, void *data)
 }
 
 static ssize_t set_fixed_rate(struct file *file, const char __user *user_buf,
-					  size_t count, loff_t *ppos)
+			      size_t count, loff_t *ppos)
 {
 	struct morse *mors = file->private_data;
 	u8 value;
@@ -280,24 +314,24 @@ static ssize_t set_fixed_rate(struct file *file, const char __user *user_buf,
 }
 
 static const struct file_operations mmrc_fixed_rate = {
-	.open	= simple_open,
-	.llseek	= no_llseek,
-	.write	= set_fixed_rate,
+	.open = simple_open,
+#if KERNEL_VERSION(6, 12, 0) > LINUX_VERSION_CODE
+	.llseek = no_llseek,
+#endif
+	.write = set_fixed_rate,
 };
 
 void mmrc_s1g_add_mesh_debugfs(struct morse *mors)
 {
 	debugfs_create_devm_seqfile(mors->dev, "mesh_stats", mors->debug.debugfs_phy,
-		mesh_stats_read);
+				    mesh_stats_read);
 }
 
 void mmrc_s1g_add_sta_debugfs(struct morse *mors)
 {
-	debugfs_create_devm_seqfile(mors->dev, "mmrc_table", mors->debug.debugfs_phy,
-		stats_read);
+	debugfs_create_devm_seqfile(mors->dev, "mmrc_table", mors->debug.debugfs_phy, stats_read);
 	debugfs_create_devm_seqfile(mors->dev, "mmrc_table_csv", mors->debug.debugfs_phy,
-		stats_csv_read);
+				    stats_csv_read);
 
-	debugfs_create_file("fixed_rate", 0600, mors->debug.debugfs_phy, mors,
-						&mmrc_fixed_rate);
+	debugfs_create_file("fixed_rate", 0600, mors->debug.debugfs_phy, mors, &mmrc_fixed_rate);
 }

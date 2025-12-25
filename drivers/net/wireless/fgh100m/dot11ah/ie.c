@@ -1,5 +1,8 @@
 /*
  * Copyright 2020 Morse Micro
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ *
  */
 
 #include <linux/types.h>
@@ -15,13 +18,13 @@
 #include "../morse.h"
 #include "../mesh.h"
 
-
 /*
  * The following arrays refer to specific management/extension frame
  * types/subtypes and indicate the order of the information elements for
  * transmit path. The insert by order as specified by the IEEE-2020 standard in
- * section 9.3.3 for management frame, and in section 9.3.4 for extension frame
- * types done in morse_dot11_insert_ordered_ies_from_ies_mask() function.
+ * section 9.3.3 for management frame, and in section 9.3.4 for extension
+ * frame types done in morse_dot11_insert_ordered_ies_from_ies_mask()
+ * function.
  */
 static const u8 morse_ext_s1g_beacon_ies_order[] = {
 		WLAN_EID_S1G_BCN_COMPAT,
@@ -140,6 +143,7 @@ static const u8 morse_mgmt_probe_response_ies_order[] = {
 		WLAN_EID_MULTIPLE_MAC_ADDR,
 		WLAN_EID_ANTENNA_SECTOR_ID_PATTERN,
 		WLAN_EID_EXTENDED_BSS_LOAD,
+		WLAN_EID_CHANNEL_SWITCH_WRAPPER,
 		WLAN_EID_QUIET_CHANNEL,
 		WLAN_EID_OPMODE_NOTIF,
 		WLAN_EID_REDUCED_NEIGHBOR_REPORT,
@@ -199,8 +203,8 @@ static const u8 morse_mgmt_assoc_request_ies_order[] = {
 		WLAN_EID_S1G_RELAY_ACTIVATION,
 		WLAN_EID_FAST_BSS_TRANSITION,
 		WLAN_EID_RSNX,
-		WLAN_EID_VENDOR_SPECIFIC,
 		WLAN_EID_EXTENSION,
+		WLAN_EID_VENDOR_SPECIFIC,
 };
 
 /* For association response the next are not allowed for S1G:
@@ -242,8 +246,8 @@ static const u8 morse_mgmt_assoc_response_ies_order[] = {
 		WLAN_EID_S1G_MAX_AWAY_DURATION,
 		WLAN_EID_S1G_RELAY_ACTIVATION,
 		WLAN_EID_RSNX,
-		WLAN_EID_VENDOR_SPECIFIC,
 		WLAN_EID_EXTENSION,
+		WLAN_EID_VENDOR_SPECIFIC,
 };
 
 static const u8 morse_mgmt_mesh_peering_mgmt_ies_order[] = {
@@ -264,7 +268,7 @@ static void free_eid_ies_list(struct ie_element *list_head)
 {
 	struct ie_element *next, *cur;
 
-	for (cur = list_head; cur != NULL; cur = next) {
+	for (cur = list_head; cur; cur = next) {
 		next = cur->next;
 		if (cur->needs_free)
 			kfree(cur->ptr);
@@ -286,7 +290,8 @@ struct dot11ah_ies_mask *morse_dot11ah_ies_mask_alloc(void)
 {
 	struct dot11ah_ies_mask *ies_mask = NULL;
 
-	ies_mask = kzalloc(sizeof(*ies_mask), GFP_KERNEL);
+	/* Atomic as ies mask can be allocated from the beacon tasklet */
+	ies_mask = kzalloc(sizeof(*ies_mask), GFP_ATOMIC);
 
 	return ies_mask;
 }
@@ -296,7 +301,7 @@ void morse_dot11ah_ies_mask_free(struct dot11ah_ies_mask *ies_mask)
 {
 	int pos;
 
-	if (ies_mask == NULL)
+	if (!ies_mask)
 		return;
 
 	for_each_set_bit(pos, ies_mask->more_than_one_ie, DOT11AH_MAX_EID)
@@ -315,7 +320,7 @@ void morse_dot11ah_ies_mask_clear(struct dot11ah_ies_mask *ies_mask)
 {
 	int pos;
 
-	if (ies_mask == NULL)
+	if (!ies_mask)
 		return;
 
 	for_each_set_bit(pos, ies_mask->more_than_one_ie, DOT11AH_MAX_EID) {
@@ -343,11 +348,11 @@ struct ie_element *morse_dot11_ies_create_ie_element(struct dot11ah_ies_mask *ie
 			morse_dot11_clear_eid_from_ies_mask(ies_mask, eid);
 			WARN_ONCE(1, "EID %u already present, overriding\n", eid);
 		} else {
-			for (cur = &ies_mask->ies[eid]; cur->next != NULL; cur = cur->next)
+			for (cur = &ies_mask->ies[eid]; cur->next; cur = cur->next)
 				continue; /* walk to the end of the list */
 
-			new = kzalloc(sizeof(*new), GFP_KERNEL);
-			if (new == NULL)
+			new = kzalloc(sizeof(*new), GFP_ATOMIC);
+			if (!new)
 				return NULL;
 
 			cur->next = new;
@@ -357,8 +362,8 @@ struct ie_element *morse_dot11_ies_create_ie_element(struct dot11ah_ies_mask *ie
 	}
 
 	if (alloc) {
-		cur->ptr = kzalloc(length, GFP_KERNEL);
-		if (cur->ptr == NULL)
+		cur->ptr = kzalloc(length, GFP_ATOMIC);
+		if (!cur->ptr)
 			return NULL;
 		cur->needs_free = true;
 	} else {
@@ -376,7 +381,7 @@ int morse_dot11ah_parse_ies(u8 *start, size_t len, struct dot11ah_ies_mask *ies_
 	size_t left = len;
 	u8 *pos = start;
 
-	if (!start || ies_mask == NULL) {
+	if (!start || !ies_mask) {
 		dot11ah_warn("Null ref when parsing IEs\n");
 		return -EINVAL;
 	}
@@ -390,7 +395,7 @@ int morse_dot11ah_parse_ies(u8 *start, size_t len, struct dot11ah_ies_mask *ies_
 		elen = *pos++;
 		left -= 2;
 
-		if ((id == WLAN_EID_EXTENSION) && (left > 0)) {
+		if (id == WLAN_EID_EXTENSION && left > 0) {
 			u8 id_extension = *pos;
 
 			/* If present, the FILS Session element is the last unencrypted element in
@@ -441,13 +446,14 @@ u8 *morse_dot11_insert_ie(u8 *dst, const u8 *src, u8 eid, u8 len)
 	*dst++ = eid;
 	*dst++ = len;
 
-	if ((src != NULL) && (len > 0)) {
+	if (src && len > 0) {
 		/* Zero-length IE does not need a memcpy, only EID and LEN */
 		memcpy(dst, src, len);
 		dst += len;
 	}
 	return dst;
 }
+EXPORT_SYMBOL(morse_dot11_insert_ie);
 
 u8 *morse_dot11_insert_ie_no_header(u8 *dst, const u8 *src, u8 len)
 {
@@ -460,13 +466,13 @@ u8 *morse_dot11_insert_ie_from_ies_mask(u8 *pos, const struct dot11ah_ies_mask *
 {
 	struct ie_element *cur;
 
-	if (ies_mask->ies[eid].ptr == NULL)
+	if (!ies_mask->ies[eid].ptr)
 		return pos;
 
 	pos = morse_dot11_insert_ie(pos, ies_mask->ies[eid].ptr, eid, ies_mask->ies[eid].len);
 
 	/* insert any extras */
-	for (cur = ies_mask->ies[eid].next; cur != NULL; cur = cur->next)
+	for (cur = ies_mask->ies[eid].next; cur; cur = cur->next)
 		pos = morse_dot11_insert_ie(pos, cur->ptr, eid, cur->len);
 
 	return pos;
@@ -498,12 +504,11 @@ void morse_dot11ah_mask_ies(struct dot11ah_ies_mask *ies_mask, bool mask_ext_cap
 		morse_dot11_clear_eid_from_ies_mask(ies_mask, WLAN_EID_EXT_CAPABILITY);
 
 	if (is_beacon) {
-		/* SW-5966:DTIM current increases at DTIM period 1. This is beacuse after commit 0e1b241 the beacon size has increased
-		 * Remove the extra elements.
-		 */
+		 /* Remove extra elements to minimise DTIM current draw */
 		morse_dot11_clear_eid_from_ies_mask(ies_mask, WLAN_EID_RSN);
 		morse_dot11_clear_eid_from_ies_mask(ies_mask, WLAN_EID_RSNX);
-		morse_dot11_clear_eid_from_ies_mask(ies_mask, WLAN_EID_SUPPORTED_REGULATORY_CLASSES);
+		morse_dot11_clear_eid_from_ies_mask(ies_mask,
+						    WLAN_EID_SUPPORTED_REGULATORY_CLASSES);
 	}
 }
 
@@ -576,7 +581,7 @@ int morse_dot11_insert_ordered_ies_from_ies_mask(struct sk_buff *skb, u8 *pos,
 		ies_len += ies_mask->ies[eid].len + 2;
 
 		/* insert any extras */
-		for (cur = ies_mask->ies[eid].next; cur != NULL; cur = cur->next) {
+		for (cur = ies_mask->ies[eid].next; cur; cur = cur->next) {
 			if (pos)
 				pos = morse_dot11_insert_ie(pos, cur->ptr, eid, cur->len);
 			ies_len += cur->len + 2;
@@ -606,3 +611,23 @@ void morse_dot11ah_insert_element(struct dot11ah_ies_mask *ies_mask, u8 eid,
 	memcpy(element->ptr, data, length);
 }
 EXPORT_SYMBOL(morse_dot11ah_insert_element);
+
+struct dot11ah_ies_mask *morse_dot11ah_ies_to_ies_mask(const u8 *ies, u16 ies_len)
+{
+	struct dot11ah_ies_mask *ies_mask = NULL;
+	int ret;
+
+	ies_mask = morse_dot11ah_ies_mask_alloc();
+	if (!ies_mask)
+		goto err;
+
+	ret = morse_dot11ah_parse_ies((u8 *)ies, ies_len, ies_mask);
+	if (ret)
+		goto err;
+
+	return ies_mask;
+err:
+	morse_dot11ah_ies_mask_free(ies_mask);
+	return NULL;
+}
+EXPORT_SYMBOL(morse_dot11ah_ies_to_ies_mask);

@@ -4,6 +4,8 @@
 /*
  * Copyright 2017-2022 Morse Micro
  *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ *
  */
 
 #include <linux/skbuff.h>
@@ -14,6 +16,7 @@
 #include "skbq.h"
 #include "pager_if.h"
 #include "chip_if.h"
+#include "pageset_trace.h"
 
 /*
  * A pageset uses a pair of pagers to implement the paging system
@@ -40,10 +43,10 @@
 /**
  * Number of CHIP->HOST returned pages to cache in the host to speed up TX
  *
- * Nominally, this should be equal to the amount of pages allocated to the
+ * Nominally, this should be >= the amount of pages allocated to the
  * FROM_HOST pager
  */
-#define CACHED_PAGES_MAX		23
+#define CACHED_PAGES_MAX		32
 /** Must be power ^2 and >= CACHED_PAGES_MAX */
 #define CACHED_PAGES_KFIFO_LEN	32
 
@@ -59,8 +62,15 @@ extern const struct chip_if_ops morse_pageset_hw_ops;
 extern const struct chip_if_ops morse_pageset_sw_ops;
 
 struct morse_page {
-	u32 addr;			/* Address of page in chip memory */
-	u32 size_bytes;			/* Number of bytes in the page */
+	u32 addr;		/* Address of page in chip memory */
+	u32 size_bytes;		/* Number of bytes in the page */
+};
+
+struct morse_pager_pkt_memory {
+	u32 base_addr;
+	u16 page_len;
+	u8 page_len_reserved;
+	u8 num;
 };
 
 struct morse_pageset {
@@ -79,6 +89,10 @@ struct morse_pageset {
 
 	DECLARE_KFIFO(reserved_pages, struct morse_page, CMD_RSVED_KFIFO_LEN);
 	DECLARE_KFIFO(cached_pages, struct morse_page, CACHED_PAGES_KFIFO_LEN);
+
+#ifdef CONFIG_MORSE_PAGESET_TRACE
+	struct pageset_trace trace;
+#endif
 };
 
 /**
@@ -98,8 +112,7 @@ struct morse_pageset {
  */
 int morse_pageset_init(struct morse *mors, struct morse_pageset *pageset,
 		       u8 flags,
-		       struct morse_pager *populated_pager,
-		       struct morse_pager *return_pager);
+		       struct morse_pager *populated_pager, struct morse_pager *return_pager);
 
 /**
  * Prints info about the pageset instance to a file.
@@ -108,8 +121,7 @@ int morse_pageset_init(struct morse *mors, struct morse_pageset *pageset,
  * @pageset: Pointer to pageset struct to print
  * @file: Pointer to file to print to
  */
-void morse_pageset_show(struct morse *mors, struct morse_pageset *pageset,
-			struct seq_file *file);
+void morse_pageset_show(struct morse *mors, struct morse_pageset *pageset, struct seq_file *file);
 
 /**
  * Cleans up memory used by pageset instance.
@@ -152,4 +164,4 @@ int morse_pagesets_get_tx_buffered_count(struct morse *mors);
  */
 void morse_pagesets_work(struct work_struct *work);
 
-#endif  /* !_MORSE_PAGESET_H_ */
+#endif /* !_MORSE_PAGESET_H_ */

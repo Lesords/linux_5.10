@@ -1,6 +1,8 @@
 /*
  * Copyright 2017-2022 Morse Micro
  *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ *
  */
 
 #include <linux/types.h>
@@ -34,9 +36,9 @@ int __ieee80211_freq_khz_to_channel(u32 freq)
 				return (freq - 902000) / 500;
 			/* Otherwise use the EU freq offset */
 			return (freq - 901400) / 500;
-			}
-		else
+		} else {
 			return (freq - 863000) / 500;
+		}
 	}
 
 	/* TODO: just handle MHz for now */

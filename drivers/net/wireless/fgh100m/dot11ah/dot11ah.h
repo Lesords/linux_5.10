@@ -4,13 +4,14 @@
 /*
  * Copyright 2017-2022 Morse Micro
  *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ *
  */
 
 #include <linux/types.h>
 #include <net/mac80211.h>
 #include <linux/ieee80211.h>
 #include "s1g_ieee80211.h"
-
 
 #define IEEE80211_FC_NEXT_TBTT					0x0100
 #define IEEE80211_FC_COMPRESS_SSID				0x0200
@@ -22,11 +23,11 @@
 
 #define STYPE_S1G_BEACON_BSS_BW_OFFSET				11
 
-#define IEEE80211AH_GET_FC_BSS_BW(x) ((x & IEEE80211_FC_BSS_BW) >> STYPE_S1G_BEACON_BSS_BW_OFFSET)
+#define IEEE80211AH_GET_FC_BSS_BW(_x) \
+				(((_x) & IEEE80211_FC_BSS_BW) >> STYPE_S1G_BEACON_BSS_BW_OFFSET)
 
 #define IEEE80211AH_MCS7_1SS_RX_SUPPORT			(0x01)
 #define IEEE80211AH_MCS7_1SS_TX_SUPPORT			(0x02)
-
 
 #define WLAN_EID_S1G_OPEN_LOOP_LINK_MARGIN_IDX		(207)
 #define WLAN_EID_S1G_RPS				(208)
@@ -47,19 +48,23 @@
 #define WLAN_EID_S1G_MAX_AWAY_DURATION			(235)
 #define WLAN_EID_S1G_RELAY_ACTIVATION			(236)
 
-#if KERNEL_VERSION(5, 10, 1) > MAC80211_VERSION_CODE
-// #define IEEE80211_NDP_FTYPE_CF_END			(0)
-// #define IEEE80211_NDP_FTYPE_PS_POLL			(1)
-// #define IEEE80211_NDP_FTYPE_ACK				(2)
-// #define IEEE80211_NDP_FTYPE_PS_POLL_ACK			(3)
-// #define IEEE80211_NDP_FTYPE_BA				(4)
-// #define IEEE80211_NDP_FTYPE_BF_REPORT_POLL		(5)
-// #define IEEE80211_NDP_FTYPE_PAGING			(6)
-// #define IEEE80211_NDP_FTYPE_PREQ			(7)
+#if KERNEL_VERSION(5, 10, 11) > MAC80211_VERSION_CODE
 
-#define WLAN_EID_REDUCED_NEIGHBOR_REPORT		(201)
 #define WLAN_EID_AID_REQUEST				(210)
 #define WLAN_EID_AID_RESPONSE				(211)
+#endif
+
+#if KERNEL_VERSION(5, 8, 0) > MAC80211_VERSION_CODE
+#define IEEE80211_NDP_FTYPE_CF_END			(0)
+#define IEEE80211_NDP_FTYPE_PS_POLL			(1)
+#define IEEE80211_NDP_FTYPE_ACK				(2)
+#define IEEE80211_NDP_FTYPE_PS_POLL_ACK			(3)
+#define IEEE80211_NDP_FTYPE_BA				(4)
+#define IEEE80211_NDP_FTYPE_BF_REPORT_POLL		(5)
+#define IEEE80211_NDP_FTYPE_PAGING			(6)
+#define IEEE80211_NDP_FTYPE_PREQ			(7)
+
+#define WLAN_EID_REDUCED_NEIGHBOR_REPORT		(201)
 #define WLAN_EID_S1G_BCN_COMPAT				(213)
 #define WLAN_EID_S1G_SHORT_BCN_INTERVAL			(214)
 #define WLAN_EID_S1G_CAPABILITIES			(217)
@@ -118,6 +123,9 @@
 /*
  * TWT definitions.
  */
+#define WLAN_CATEGORY_S1G_UNPROTECTED  (22)
+#define WLAN_CATEGORY_S1G_PROTECTED    (23)
+
 #if KERNEL_VERSION(5, 15, 0) > MAC80211_VERSION_CODE
 #define WLAN_EID_S1G_TWT				(216)
 
@@ -162,7 +170,29 @@ struct ieee80211_twt_setup {
 	u8 control;
 	u8 params[];
 } __packed;
+
+enum ieee80211_s1g_actioncode {
+	WLAN_S1G_AID_SWITCH_REQUEST = 0,
+	WLAN_S1G_AID_SWITCH_RESPONSE = 1,
+	WLAN_S1G_SYNC_CONTROL = 2,
+	WLAN_S1G_STA_INFO_ANNOUNCE = 3,
+	WLAN_S1G_EDCA_PARAM_SET = 4,
+	WLAN_S1G_EL_OPERATION = 5,
+	WLAN_S1G_TWT_SETUP = 6,
+	WLAN_S1G_TWT_TEARDOWN = 7,
+	WLAN_S1G_SECT_GROUP_ID_LIST = 8,
+	WLAN_S1G_SECT_ID_FEEDBACK = 9,
+	WLAN_S1G_TWT_INFORMATION = 11,
+};
+
 #endif
+
+enum ieee80211_s1g_protected_actioncode {
+	WLAN_S1G_HEADER_COMPRESSION = 3,
+	WLAN_S1G_PROTECTED_TWT_SETUP,
+	WLAN_S1G_PROTECTED_TWT_TEARDOWN,
+	WLAN_S1G_PROTECTED_TWT_INFORMATION = 11,
+};
 
 #define IEEE80211_TWT_CONTROL_NEG_TYPE			BIT(2)
 #define IEEE80211_TWT_REQTYPE_SETUP_CMD_OFFSET		(1)
@@ -183,9 +213,11 @@ struct ieee80211_twt_setup {
 
 #define IEEE80211_S1G_LI_USF_SHIFT				14
 
+#if !defined(MORSE_MAC80211_S1G_FEATURE_NDP_BLOCKACK)
 #define WLAN_ACTION_NDP_ADDBA_REQ				(128)
 #define WLAN_ACTION_NDP_ADDBA_RESP				(129)
 #define WLAN_ACTION_NDP_DELBA					(130)
+#endif
 
 #define MORSE_FC_BSS_BW_INVALID				(255)
 
@@ -229,7 +261,6 @@ struct morse_dot11ah_channel {
 	struct ieee80211_channel_s1g ch;
 	u16 hw_value_map;
 };
-
 
 enum station_type {
 	STA_TYPE_MIXED = 0x00,
@@ -308,9 +339,10 @@ static const int s1g_fc_bss_bw_lookup_max[8] = {
 	[7] = 16,
 };
 
-#define MORSE_IS_FC_BSS_BW_SUBFIELD_VALID(fc_bss_bw)	((fc_bss_bw != MORSE_FC_BSS_BW_INVALID) && \
-	(fc_bss_bw < ARRAY_SIZE(s1g_fc_bss_bw_lookup_min)) && \
-	(fc_bss_bw != MORSE_FC_BSS_BW_UNDEFINED))
+#define MORSE_IS_FC_BSS_BW_SUBFIELD_VALID(_fc_bss_bw) \
+	(((_fc_bss_bw) != MORSE_FC_BSS_BW_INVALID) && \
+	 ((_fc_bss_bw) < ARRAY_SIZE(s1g_fc_bss_bw_lookup_min)) && \
+	 ((_fc_bss_bw) != MORSE_FC_BSS_BW_UNDEFINED))
 
 /* TODO: replace with ieee80211_mgmt.s1g_assoc_resp defined now in K5.10 */
 struct morse_dot11ah_s1g_assoc_resp {
@@ -343,9 +375,16 @@ struct morse_dot11ah_cssid_item {
 	u16 beacon_int;
 };
 
+/*
+ * This table is also in hostap.
+ * The presence of a regdom does not mean that it is necessarily
+ * supported in the firmware.
+ */
 enum morse_dot11ah_region {
 	MORSE_AU,
+	MORSE_CA,
 	MORSE_EU,
+	MORSE_GB,
 	MORSE_IN,
 	MORSE_JP,
 	MORSE_KR,
@@ -368,15 +407,19 @@ struct morse_channel_info {
 	u8 s1g_operating_class;
 	/** Primary channel S1G operating class */
 	u8 pri_global_operating_class;
+	/** S1G Capabilities */
+	u8 s1g_cap0;
+	u8 s1g_cap1;
+	u8 s1g_cap2;
+	u8 s1g_cap3;
 };
 
 struct dot11ah_short_beacon_ie {
 	__le16 short_beacon_int;
 } __packed;
 
-
 /* TODO: replace with ieee80211_s1g_bcn_compat_ie defined now in K5.10 */
-struct dot11ah_s1g_beacon_compatibility_ie {
+struct dot11ah_s1g_bcn_compat_ie {
 	__le16 information;
 	__le16 beacon_interval;
 	__le32 tsf_completion;
@@ -397,6 +440,8 @@ struct dot11ah_update_rx_beacon_vals {
 	__le16 bcn_int;
 	u8 tim_len;
 	const u8 *tim_ie;
+	u8 cssid_ies_len;
+	u8 *cssid_ies;
 };
 
 struct s1g_operation_params_expanded {
@@ -408,6 +453,10 @@ struct s1g_operation_params_expanded {
 	bool use_mcs10;
 	u8 op_bw;
 };
+
+#define QOS_TRAFFIC_UP_SHIFT	(4)
+#define QOS_TRAFFIC_UP_MASK		(0x70)
+#define QOS_TRAFFIC_CAP_SIZE	(3)
 
 /** CAC control field - 0: centralized control, 1: distributed control */
 #define DOT11AH_S1G_CAC_CONTROL		BIT(0)
@@ -431,12 +480,6 @@ struct dot11ah_s1g_auth_control_ie {
 #define MORSE_OPERATING_CHAN_DEFAULT 38
 #define MORSE_OPERATING_CH_WIDTH_DEFAULT 2
 #define MORSE_PRIM_CH_WIDTH_DEFAULT 2
-
-struct country_ie_triplet {
-	u8 first_chan;
-	u8 chan_num;
-	u8 max_eirp_dbm;
-} __packed;
 
 struct country_operating_triplet {
 	u8 op_triplet_id;
@@ -516,7 +559,7 @@ struct morse_reg_rule {
 struct morse_regdomain {
 	u32 n_reg_rules;
 	char alpha2[3];
-	struct morse_reg_rule reg_rules[];
+	struct morse_reg_rule *reg_rules;
 };
 
 int morse_dot11ah_s1g_to_11n_rx_packet_size(struct ieee80211_vif *vif,
@@ -524,6 +567,26 @@ int morse_dot11ah_s1g_to_11n_rx_packet_size(struct ieee80211_vif *vif,
 
 void morse_dot11ah_s1g_to_11n_rx_packet(struct ieee80211_vif *vif,
 	struct sk_buff *skb, int length_11n, struct dot11ah_ies_mask *ies_mask);
+
+/**
+ * morse_dot11ah_s1g_to_probe_resp_ies_size() - Precompute size for IE translation.
+ * @ies_mask: Parsed S1G IEs.
+ *
+ * Return: length of buffer needed to hold translated IEs.
+ */
+int morse_dot11ah_s1g_to_probe_resp_ies_size(struct dot11ah_ies_mask *ies_mask);
+
+/**
+ * morse_dot11ah_s1g_to_probe_resp_ies() - Translate S1G Probe Response IEs.
+ * @ies_11n: Buffer to be populated with translated IEs.
+ * @length_11n: Length of @ies_11n.
+ * @ies_mask: Parsed S1G IEs.
+ *
+ * Use the companion function morse_dot11ah_s1g_to_probe_resp_ies_size()
+ * to compute the size of the buffer needed to hold the translated IEs.
+ */
+void morse_dot11ah_s1g_to_probe_resp_ies(u8 *ies_11n, int length_11n,
+					 struct dot11ah_ies_mask *ies_mask);
 
 struct dot11ah_ies_mask *morse_dot11ah_ies_mask_alloc(void);
 
@@ -534,6 +597,18 @@ void morse_dot11ah_mask_ies(struct dot11ah_ies_mask *ies_mask, bool mask_ext_cap
 void morse_dot11ah_ies_mask_clear(struct dot11ah_ies_mask *ies_mask);
 
 u8 *morse_dot11_insert_ie_from_ies_mask(u8 *pos, const struct dot11ah_ies_mask *ies_mask, u8 eid);
+
+/**
+ * morse_dot11ah_ies_to_ies_mask()	- Create new ies mask from raw S1G IEs.
+ * @ies: Raw S1G IEs to create ies mask from.
+ * @ies_len: Length of the raw IEs.
+ *
+ * Return: Parsed S1G IEs.
+ *
+ * The caller gets the ownership of the returned structure. It is the caller's responsibility to
+ * free it using morse_dot11ah_ies_mask_free().
+ */
+struct dot11ah_ies_mask *morse_dot11ah_ies_to_ies_mask(const u8 *ies, u16 ies_len);
 
 /**
  * morse_dot11ah_11n_to_s1g_tx_packet() - translate the packet header only in place.
@@ -551,8 +626,8 @@ u8 *morse_dot11_insert_ie_from_ies_mask(u8 *pos, const struct dot11ah_ies_mask *
 void morse_dot11ah_11n_to_s1g_tx_packet(struct ieee80211_vif *vif,
 	struct sk_buff *skb, int s1g_length, bool short_beacon, struct dot11ah_ies_mask *ies_mask);
 
-bool morse_mac_find_channel_info_for_bssid(
-	u8 bssid[ETH_ALEN], struct morse_channel_info *info);
+bool morse_mac_find_channel_info_for_bssid(const u8 bssid[ETH_ALEN],
+					   struct morse_channel_info *info);
 
 int morse_dot11_find_bssid_on_channel(u32 op_chan_freq_hz, u8 bssid[ETH_ALEN]);
 
@@ -563,9 +638,6 @@ void morse_dot11ah_clear_list(void);
 bool morse_dot11ah_find_s1g_caps_for_bssid(u8 *bssid, struct ieee80211_s1g_cap *s1g_caps);
 
 bool morse_dot11ah_find_bss_bw(u8 *bssid, u8 *fc_bss_bw_subfield);
-
-bool morse_dot11ah_find_s1g_operation_for_ssid(
-	const char *ssid, size_t ssid_len, struct s1g_operation_parameters *params);
 
 /**
  * morse_dot11ah_prim_1mhz_channel_loc_to_idx() - Convert primary 1MHz channel number to 1MHz index
@@ -582,14 +654,13 @@ bool morse_dot11ah_find_s1g_operation_for_ssid(
  *
  * Return: Index of the primary 1MHz channel within the operating channel, < 0 for invalid params
  */
-int morse_dot11ah_prim_1mhz_channel_loc_to_idx(
-	int op_bw_mhz, int pr_bw_mhz, int pr_chan_num, int chan_centre_freq_num, int chan_loc);
+int morse_dot11ah_prim_1mhz_chan_loc_to_idx(int op_bw_mhz, int pr_bw_mhz, int pr_chan_num,
+					    int chan_centre_freq_num, int chan_loc);
 
-int morse_dot11ah_calculate_primary_s1g_channel(
-	int op_bw_mhz, int pr_bw_mhz, int chan_centre_freq_num, int pr_1mhz_chan_idx);
+int morse_dot11ah_calc_prim_s1g_chan(int op_bw_mhz, int pr_bw_mhz,
+				     int chan_centre_freq_num, int pr_1mhz_chan_idx);
 
-int morse_dot11ah_calculate_primary_s1g_channel_loc(
-	int prim_cent_freq, int op_chan_centre_freq, int op_bw_mhz);
+int morse_dot11_calc_prim_s1g_chan_loc(int prim_cent_freq, int op_chan_centre_freq, int op_bw_mhz);
 
 /**
  * morse_dot11ah_find_no_of_mesh_neighbors - Finds number of mesh neighbors available
@@ -603,7 +674,7 @@ int morse_dot11ah_find_no_of_mesh_neighbors(u16 beacon_int);
 int morse_dot11ah_channel_set_map(const char *alpha);
 
 int morse_update_reg_rules_to_country_ie(struct dot11ah_country_ie *country_ie,
-						int start_chan, int end_chan, int eirp, int reg_rule);
+					 int start_chan, int end_chan, int eirp, int reg_rule);
 
 const struct morse_dot11ah_channel
 	*morse_dot11ah_s1g_freq_to_s1g(int freq, int bw);
@@ -619,18 +690,16 @@ int morse_dot11ah_s1g_chan_to_5g_chan(int chan_s1g);
 u32 morse_dot11ah_channel_get_flags(int chan_s1g);
 
 /**
- * morse_dot11ah_find_cssid() - Find the cssid list entry matching with given cssid.
- * @cssid: the cssid to find
+ * morse_dot11ah_find_cssid_item_for_bssid() - Find the cssid list entry matching with given bssid.
+ * @bssid: bssid for the item to find
  *
  * Use of this function and any returned items must be protected with cssid_list_lock
- * Please pass cssid generated from bssid while using morse_dot11ah_find_cssid for mesh networks.
- * Otherwise, it is preferred to use morse_dot11ah_find_bssid to fetch cssid entry.
  *
- * Return: the cssid list entry if entry with matching cssid found.
+ * Return: the cssid list entry if entry with matching bssid found, NULL otherwise.
  */
-struct morse_dot11ah_cssid_item *morse_dot11ah_find_cssid(u32 cssid);
+struct morse_dot11ah_cssid_item *morse_dot11ah_find_cssid_item_for_bssid(const u8 bssid[ETH_ALEN]);
 
-struct morse_dot11ah_cssid_item *morse_dot11ah_find_bssid(u8 bssid[ETH_ALEN]);
+struct morse_dot11ah_cssid_item *morse_dot11ah_find_bssid(const u8 bssid[ETH_ALEN]);
 
 /**
  * morse_dot11ah_store_cssid() - Stores BSS information and S1G IEs.
@@ -639,14 +708,15 @@ struct morse_dot11ah_cssid_item *morse_dot11ah_find_bssid(u8 bssid[ETH_ALEN]);
  * @s1g_ies: S1G information elements to store.
  * @s1g_ies_len: length of the S1G information elements.
  * @bssid: identifier of the BSS network.
+ * @vals: pointer to the values to be updated in a beacon, NULL for other frames.
  *
- * Stores BSS information and S1G IEs by creating unique identifier i.e, cssid
- * from BSSID for mesh networks or from SSID IE for other type of networks.
- *
- * Return: cssid of the BSS network.
+ * Stores BSS information and S1G IEs for each BSS network, if its not already
+ * stored. Each stored item is found by searching the integer value of BSSID,
+ * which is expectd to be always non-NULL
  */
-u32 morse_dot11ah_store_cssid(
-	struct dot11ah_ies_mask *ies_mask, u16 capab_info, u8 *s1g_ies, int s1g_ies_len, u8 *bssid);
+void morse_dot11ah_store_cssid(struct dot11ah_ies_mask *ies_mask, u16 capab_info, u8 *s1g_ies,
+			       int s1g_ies_len, const u8 *bssid,
+			       struct dot11ah_update_rx_beacon_vals *vals);
 
 int morse_dot11ah_parse_ies(u8 *start, size_t len, struct dot11ah_ies_mask *ies_mask);
 
@@ -682,6 +752,8 @@ const u8 *morse_dot11_find_ie(u8 eid, const u8 *ies, int length);
 u8 *morse_dot11_insert_ie(u8 *dst, const u8 *src, u8 eid, u8 len);
 
 u8 *morse_dot11_insert_ie_no_header(u8 *dst, const u8 *src, u8 len);
+u8 *morse_dot11_insert_rsn_and_rsnx_ie(u8 *pos, struct dot11ah_update_rx_beacon_vals *vals,
+		const struct dot11ah_ies_mask *ies_mask);
 
 /**
  * morse_dot11_clear_eid_from_ies_mask() - Free/clear EID entry from ies_mask.
@@ -764,6 +836,14 @@ const char *morse_dot11ah_get_region_str(void);
 
 int morse_dot11ah_get_num_channels(void);
 
+/**
+ * @brief Mark S1G channel as disabled
+ * @param S1G operating channel index
+ *
+ * @return ENOENT if channel not found
+ */
+int morse_dot11ah_ignore_channel(int chan_s1g);
+
 const struct morse_regdomain *morse_reg_alpha_lookup(const char *alpha);
 
 /**
@@ -782,6 +862,20 @@ u16 morse_dot11ah_5g_chan_to_s1g_ch(u8 chan_5g, u8 op_class);
 int morse_mac_set_country_info_from_regdom(const struct morse_regdomain *morse_domain,
 					struct s1g_operation_parameters *params,
 					struct dot11ah_country_ie *country_ie);
+
+/**
+ * ch_flag_to_chan_bw() - Get channel bandwidth from given channel flags.
+ *
+ * @flags: channel flags
+ *
+ * Return: Channel bandwith.
+ */
+
+#if KERNEL_VERSION(5, 10, 11) > MAC80211_VERSION_CODE
+u8 ch_flag_to_chan_bw(enum morse_dot11ah_channel_flags flags);
+#else
+u8 ch_flag_to_chan_bw(enum ieee80211_channel_flags flags);
+#endif
 
 /**
  * morse_dot11ah_insert_element() - Insert dynamically allocated EID into ies_mask
@@ -827,5 +921,14 @@ bool morse_dot11ah_add_mesh_peer(struct dot11ah_ies_mask *ies_mask,
  * Return: true on finding the peer or false on not finding
  */
 bool morse_dot11ah_del_mesh_peer(const u8 *peer_mac_addr);
+
+/**
+ * morse_dot11ah_is_page_slicing_enabled_on_bss() - Checks if page slicing is enabled in AP(BSS).
+ *
+ * @bssid: identifier of the BSS network.
+ *
+ * Return: True if page slicing is enabled.
+ */
+bool morse_dot11ah_is_page_slicing_enabled_on_bss(u8 *bssid);
 
 #endif  /* !_MORSE_DOT11AH_H_ */
