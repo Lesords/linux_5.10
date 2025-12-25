@@ -57,7 +57,7 @@ struct morse_dot11ah_ch_map {
 	struct morse_dot11ah_channel s1g_channels[];
 };
 
-#if KERNEL_VERSION(5, 10, 11) > MAC80211_VERSION_CODE
+#if KERNEL_VERSION(5, 10, 1) > MAC80211_VERSION_CODE
 static int ch_flag_to_chan_bw(enum morse_dot11ah_channel_flags flags)
 #else
 static int ch_flag_to_chan_bw(enum ieee80211_channel_flags flags)

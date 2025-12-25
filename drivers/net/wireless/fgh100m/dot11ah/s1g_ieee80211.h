@@ -63,7 +63,7 @@ struct __ieee80211_vendor_ie_elem {
 /*
  * These structures are already in K5.10, lets use them
  */
-#if KERNEL_VERSION(5, 10, 11) > MAC80211_VERSION_CODE
+#if KERNEL_VERSION(5, 10, 1) > MAC80211_VERSION_CODE
 
 #define IEEE80211_STYPE_S1G_BEACON	0x0010
 
@@ -95,25 +95,25 @@ struct ieee80211_channel_s1g {
 	unsigned int dfs_cac_ms;
 };
 
-struct ieee80211_ext {
-	__le16 frame_control;
-	__le16 duration;
-	union {
-		struct {
-			u8 sa[ETH_ALEN];
-			__le32 timestamp;
-			u8 change_seq;
-			u8 variable[];
-		} __packed s1g_beacon;
-		struct {
-			u8 sa[ETH_ALEN];
-			__le32 timestamp;
-			u8 change_seq;
-			u8 next_tbtt[3];
-			u8 variable[];
-		} __packed s1g_short_beacon;
-	} u;
-} __packed __aligned(2);
+// struct ieee80211_ext {
+// 	__le16 frame_control;
+// 	__le16 duration;
+// 	union {
+// 		struct {
+// 			u8 sa[ETH_ALEN];
+// 			__le32 timestamp;
+// 			u8 change_seq;
+// 			u8 variable[];
+// 		} __packed s1g_beacon;
+// 		struct {
+// 			u8 sa[ETH_ALEN];
+// 			__le32 timestamp;
+// 			u8 change_seq;
+// 			u8 next_tbtt[3];
+// 			u8 variable[];
+// 		} __packed s1g_short_beacon;
+// 	} u;
+// } __packed __aligned(2);
 
 /**
  * enum morse_dot11ah_channel_flags - channel flags
@@ -155,11 +155,13 @@ ieee80211_channel_to_khz(const struct ieee80211_channel_s1g *chan)
  * ieee80211_is_ext - check if type is IEEE80211_FTYPE_EXT
  * @fc: frame control bytes in little-endian byteorder
  */
+#if 0
 static inline int ieee80211_is_ext(__le16 fc)
 {
 	return (fc & cpu_to_le16(IEEE80211_FCTL_FTYPE)) ==
 		   cpu_to_le16(IEEE80211_FTYPE_EXT);
 }
+#endif
 
 /**
  * ieee80211_is_s1g_beacon - check if type is S1G Beacon
@@ -177,22 +179,26 @@ static inline int ieee80211_is_s1g_beacon(__le16 fc)
  * IEEE80211_STYPE_S1G_BEACON && IEEE80211_S1G_BCN_NEXT_TBTT
  * @fc: frame control bytes in little-endian byteorder
  */
+#if 0
 static inline bool ieee80211_next_tbtt_present(__le16 fc)
 {
 	return (fc & cpu_to_le16(IEEE80211_FCTL_FTYPE | IEEE80211_FCTL_STYPE)) ==
 	       cpu_to_le16(IEEE80211_FTYPE_EXT | IEEE80211_STYPE_S1G_BEACON) &&
 	       fc & cpu_to_le16(IEEE80211_S1G_BCN_NEXT_TBTT);
 }
+#endif
 
 /**
  * ieee80211_is_s1g_short_beacon - check if next tbtt present bit is set. Only
  * true for S1G beacons when they're short.
  * @fc: frame control bytes in little-endian byteorder
  */
+#if 0
 static inline bool ieee80211_is_s1g_short_beacon(__le16 fc)
 {
 	return ieee80211_is_s1g_beacon(fc) && ieee80211_next_tbtt_present(fc);
 }
+#endif
 
 #else
 

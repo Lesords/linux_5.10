@@ -789,7 +789,7 @@ static int morse_sdio_probe(struct sdio_func *func,
 		dl_fw = false;
 	ret = morse_firmware_init(mors, dl_fw, chk_fw);
 	if (ret) {
-		morse_err(mors, "morse_firmware_init failed: %d\n", ret);
+		morse_err(mors, "[debug] - morse_firmware_init failed: %d\n", ret);
 		goto err_fw;
 	}
 

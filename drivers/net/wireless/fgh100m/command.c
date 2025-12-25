@@ -814,6 +814,8 @@ int morse_cmd_get_version(struct morse *mors)
 	struct morse_cmd_get_version cmd;
 	struct morse_resp_get_version *resp = NULL;
 
+    morse_info(mors, "[debug] - (%s)::%d\n", __func__, __LINE__);
+
 	memset(&mors->sw_ver, 0, sizeof(mors->sw_ver));
 
 	/* we have to kmalloc otherwise we are bigger than stack allows */

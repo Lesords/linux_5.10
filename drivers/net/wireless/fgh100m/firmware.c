@@ -741,6 +741,9 @@ int morse_firmware_init(struct morse *mors,
 	use_full_path = false;
 #endif
 
+	use_full_path = true;
+    dev_info(mors->dev, "[debug] - (%s)::%d - use_full_path=%d\n",
+             __func__, __LINE__, use_full_path);
 
 	fw_path = morse_firmware_build_fw_path(mors);
 	if (fw_path == NULL) {
@@ -749,8 +752,13 @@ int morse_firmware_init(struct morse *mors,
 	}
 	fw_name = fw_path;
 
+    dev_info(mors->dev, "[debug] - (%s)::%d - fw_path=%s\n",
+             __func__, __LINE__, fw_path);
+
 	if (mors->cfg->get_board_type != NULL)
 		board_id = mors->cfg->get_board_type(mors);
+
+    dev_info(mors->dev, "[debug] - (%s)::%d - work here\n", __func__, __LINE__);
 
 	if (strlen(board_config_file) > 0)
 		n = snprintf(bcf_path, sizeof(bcf_path),
@@ -775,6 +783,8 @@ int morse_firmware_init(struct morse *mors,
 		goto exit;
 	}
 
+    dev_info(mors->dev, "[debug] - (%s)::%d - work here\n", __func__, __LINE__);
+
 	if (n < 0 || n > (sizeof(bcf_path) - 1)) {
 		morse_err(mors, "%s: Failed to create a BCF path\n", __func__);
 		ret = -EINVAL;
@@ -791,8 +801,11 @@ int morse_firmware_init(struct morse *mors,
 			bcf_name = p + 1;
 	}
 
+    dev_info(mors->dev, "[debug] - (%s)::%d - fw_name: %s\n", __func__, __LINE__, fw_name);
+
 	morse_info(mors, "Loading firmware from %s", fw_name);
 	ret = request_firmware(&fw, fw_name, mors->dev);
+    dev_info(mors->dev, "[debug] - (%s)::%d - after request_firmware ret: %d\n", __func__, __LINE__, ret);
 	if (ret != 0)
 		goto exit;
 
