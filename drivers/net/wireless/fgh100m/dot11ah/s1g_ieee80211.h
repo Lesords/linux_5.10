@@ -105,9 +105,13 @@ struct ieee80211_channel_s1g {
 	unsigned int dfs_cac_ms;
 };
 
+#ifndef IEEE80211_STYPE_S1G_BEACON
 #define IEEE80211_STYPE_S1G_BEACON	0x0010
+#endif
 
+#ifndef IEEE80211_S1G_BCN_NEXT_TBTT
 #define IEEE80211_S1G_BCN_NEXT_TBTT	0x100
+#endif
 
 /* convert frequencies */
 #define MHZ_TO_KHZ(freq) ((freq) * 1000)
@@ -156,7 +160,7 @@ struct ieee80211_s1g_cap {
 #endif
 
 /* These structures are already in K5.10, lets use them */
-#if KERNEL_VERSION(5, 10, 11) > MAC80211_VERSION_CODE
+#if KERNEL_VERSION(5, 10, 4) > MAC80211_VERSION_CODE
 
 #define ieee80211_ext mm_ieee80211_ext
 struct mm_ieee80211_ext {

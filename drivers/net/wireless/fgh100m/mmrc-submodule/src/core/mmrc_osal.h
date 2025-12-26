@@ -52,6 +52,6 @@ typedef s32 int32_t;
 /* TODO: We need to re-design debugfs somehow */
 
 void osal_mmrc_seed_random(void);
-uint32_t osal_mmrc_random_u32(void);
+uint32_t osal_mmrc_random_u32(uint32_t max);
 
 #endif /* MMRC_OSAL_H__ */
