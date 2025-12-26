@@ -15,11 +15,11 @@ void osal_mmrc_seed_random(void)
 #endif
 }
 
-uint32_t osal_mmrc_random_u32(void)
+uint32_t osal_mmrc_random_u32(uint32_t max)
 {
 #ifdef CONFIG_MORSE_RC
-	return prandom_u32();
+	return prandom_u32() % max;
 #else
-	return rand();
+	return rand() % max;
 #endif
 }

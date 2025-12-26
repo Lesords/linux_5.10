@@ -55,9 +55,9 @@
 /* Re-Define the IGNORE channel flag, if not defined by the cfg80211 patch.
  * The flag won't be used by MM81xx.
  */
-#if defined(__x86_64__)
+// #if defined(__x86_64__)
 #define IEEE80211_CHAN_IGNORE	IEEE80211_CHAN_DISABLED
-#endif
+// #endif
 
 #define MORSE_SEMVER_GET_MAJOR(x) (((x) >> 22) & 0x3FF)
 #define MORSE_SEMVER_GET_MINOR(x) (((x) >> 10) & 0xFFF)
