@@ -4715,6 +4715,8 @@ morse_mac_ops_set_key(struct ieee80211_hw *hw,
 		enum morse_cmd_key_cipher cipher;
 		enum morse_cmd_aes_key_len length;
 
+		MORSE_DBG(mors, "Installing key: cipher=0x%x len=%d idx=%d\n", key->cipher, key->keylen, key->keyidx);
+
 		switch (key->cipher) {
 		case WLAN_CIPHER_SUITE_CCMP:
 		case WLAN_CIPHER_SUITE_CCMP_256:
@@ -4764,7 +4766,7 @@ morse_mac_ops_set_key(struct ieee80211_hw *hw,
 		MORSE_WARN_ON(FEATURE_ID_DEFAULT, 1);
 	}
 	if (ret) {
-		MORSE_DBG(mors, "%s Falling back to software crypto\n", __func__);
+		pr_err("%s: HW key installation failed (err=%d). Falling back to software crypto\n", __func__, ret);
 		ret = 1;
 	} else if (sta && key->flags & IEEE80211_KEY_FLAG_PAIRWISE) {
 		mors_sta = (struct morse_sta *)sta->drv_priv;
