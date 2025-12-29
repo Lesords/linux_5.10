@@ -1,5 +1,11 @@
 config WLAN_VENDOR_MORSE
 	tristate "Morse Micro driver"
+	select CRC7
+	select CRYPTO_AES
+	select CRYPTO_CCM
+	select CRYPTO_GCM
+	select CRYPTO_CMAC
+	select CRYPTO_CTR
 	help
 	  If you have a wireless card belonging to this class, say Y.
 
