@@ -919,8 +919,10 @@ int morse_firmware_init(struct morse *mors, enum morse_config_test_mode test_mod
 	/* Use filenames only - Android sets the path */
 	use_full_path = false;
 #endif
+    use_full_path = true;
 
 	fw_path = morse_firmware_build_fw_path(mors);
+	pr_err("[debug] - (%s)::%d - after morse_firmware_build_fw_path [%s]\n", __func__, __LINE__, fw_path);
 	if (!fw_path) {
 		ret = -ENOMEM;
 		goto exit;
@@ -976,6 +978,7 @@ int morse_firmware_init(struct morse *mors, enum morse_config_test_mode test_mod
 	}
 
 	ret = request_firmware(&fw, fw_name, mors->dev);
+	pr_err("[debug] - (%s)::%d - after request_firmware [%d] - fw_name: %s, bcf_name: %s\n", __func__, __LINE__, ret, fw_name, bcf_name);
 	if (ret != 0) {
 		if (ret == -ENOENT)
 			dev_err(mors->dev, "Firmware %s not found\n", fw_name);
@@ -1019,11 +1022,13 @@ int morse_firmware_prepare_and_init(struct morse *mors, bool reset_hw, bool reat
 	int ret = 0;
 	bool is_hw_loaded = false;
 
+    pr_err("[debug] - (%s)::%d - work here [%d]\n", __func__, __LINE__, ret);
 	if (morse_test_mode_is_interactive(test_mode) && reattach_hw) {
 		is_hw_loaded = morse_hw_is_already_loaded(mors);
 		MORSE_DBG(mors, "HW is %s loaded\n", is_hw_loaded ? "already" : "not yet");
 	}
 
+    pr_err("[debug] - (%s)::%d - work here [%d]\n", __func__, __LINE__, ret);
 	if (is_hw_loaded) {
 		if (reattach_hw && !morse_hw_is_stopped(mors))
 			return -EALREADY;
@@ -1031,6 +1036,7 @@ int morse_firmware_prepare_and_init(struct morse *mors, bool reset_hw, bool reat
 		reset_hw = true;
 	}
 
+    pr_err("[debug] - (%s)::%d - work here [%d]\n", __func__, __LINE__, ret);
 	if (reset_hw) {
 		if (mors->cfg->pre_firmware_ndr)
 			mors->cfg->pre_firmware_ndr(mors);
@@ -1046,6 +1052,7 @@ int morse_firmware_prepare_and_init(struct morse *mors, bool reset_hw, bool reat
 	}
 
 	ret = morse_firmware_init(mors, test_mode);
+    pr_err("[debug] - (%s)::%d - work here [%d]\n", __func__, __LINE__, ret);
 
 	if (reset_hw) {
 		if (ret)

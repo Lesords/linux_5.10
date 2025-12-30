@@ -800,6 +800,7 @@ static int morse_sdio_probe(struct sdio_func *func, const struct sdio_device_id 
 	sdio_set_drvdata(func, mors);
 
 	ret = morse_sdio_enable(sdio);
+	pr_err("[debug] - (%s)::%d - work here [%d]\n", __func__, __LINE__, ret);
 	if (ret) {
 		MORSE_SDIO_ERR(mors, "morse_sdio_enable failed: %d\n", ret);
 		goto err_exit;
@@ -810,6 +811,7 @@ static int morse_sdio_probe(struct sdio_func *func, const struct sdio_device_id 
 	 * Use that to initialise mors->cfg
 	 */
 	ret = morse_chip_cfg_init(mors, func->device);
+	pr_err("[debug] - (%s)::%d - work here [%d]\n", __func__, __LINE__, ret);
 	if (ret) {
 		MORSE_SDIO_ERR(mors, "morse_chip_cfg_init failed: %d\n", ret);
 		goto err_exit;
@@ -818,6 +820,7 @@ static int morse_sdio_probe(struct sdio_func *func, const struct sdio_device_id 
 	/* Verify the above chip_id matches the one read directly from the chip */
 	morse_claim_bus(mors);
 	ret = morse_reg32_read(mors, MORSE_REG_CHIP_ID(mors), &chip_id);
+	pr_err("[debug] - (%s)::%d - work here [%d]\n", __func__, __LINE__, ret);
 	morse_release_bus(mors);
 	if (ret || chip_id != mors->chip_id) {
 		MORSE_SDIO_ERR(mors, "Chip ID read failed: %d\n", ret);
@@ -825,29 +828,37 @@ static int morse_sdio_probe(struct sdio_func *func, const struct sdio_device_id 
 	}
 	MORSE_SDIO_INFO(mors, "Morse Micro SDIO device found, chip ID=0x%04x\n", mors->chip_id);
 
+	pr_err("[debug] - (%s)::%d\n", __func__, __LINE__);
 	/* setting gpio pin configs from device tree */
-	if (morse_of_probe(dev, mors->cfg, morse_of_match_table) < 0)
+    if (morse_of_probe(dev, mors->cfg, morse_of_match_table) < 0) {
+        pr_err("[debug] - (%s)::%d\n", __func__, __LINE__);
 		goto err_exit;
+    }
 
+	pr_err("[debug] - (%s)::%d\n", __func__, __LINE__);
 	/* Digital reset the chip now if external (host) xtal initialisation is required */
 	if (enable_ext_xtal_init) {
 		MORSE_DBG(mors, "Resetting chip early for external xtal init");
 		mors->cfg->digital_reset(mors);
 	}
 
+	pr_err("[debug] - (%s)::%d\n", __func__, __LINE__);
 	morse_sdio_config_burst_mode(mors, true);
 
 	mors->board_serial = serial;
 	MORSE_SDIO_INFO(mors, "Board serial: %s\n", mors->board_serial);
 
+	pr_err("[debug] - (%s)::%d\n", __func__, __LINE__);
 	/* OTP BXW check is done only for MM610x */
 	if (enable_otp_check && !is_otp_xtal_wait_supported(mors)) {
 		MORSE_SDIO_ERR(mors, "OTP check failed\n");
 		ret = -EIO;
 		goto err_exit;
 	}
+	pr_err("[debug] - (%s)::%d\n", __func__, __LINE__);
 
 	ret = morse_firmware_prepare_and_init(mors, reset_hw, morse_hw_should_reattach());
+	pr_err("[debug] - (%s)::%d - work here [%d]\n", __func__, __LINE__, ret);
 	if (ret == -EALREADY)
 		attach = true;
 	else if (ret)
@@ -885,6 +896,7 @@ static int morse_sdio_probe(struct sdio_func *func, const struct sdio_device_id 
 
 	/* Enable SDIO interrupts before callng ieee80211_register_hw() or morse_wiphy_register */
 	ret = morse_sdio_enable_irq(sdio);
+	pr_err("[debug] - (%s)::%d - work here [%d]\n", __func__, __LINE__, ret);
 	if (ret) {
 		MORSE_SDIO_ERR(mors, "morse_sdio_enable_irq failed: %d\n", ret);
 		goto err_exit;
@@ -893,6 +905,7 @@ static int morse_sdio_probe(struct sdio_func *func, const struct sdio_device_id 
 
 	if (morse_test_mode_is_interactive(test_mode)) {
 		ret = morse_mac_register(mors);
+        pr_err("[debug] - (%s)::%d - work here [%d]\n", __func__, __LINE__, ret);
 		if (ret) {
 			MORSE_SDIO_ERR(mors, "morse_mac_register failed: %d\n", ret);
 			goto err_exit;
@@ -935,12 +948,14 @@ static int morse_sdio_probe(struct sdio_func *func, const struct sdio_device_id 
 	}
 
 	ret = uaccess_init(morse_uaccess);
+	pr_err("[debug] - (%s)::%d - work here [%d]\n", __func__, __LINE__, ret);
 	if (ret) {
 		MORSE_PR_ERR(FEATURE_ID_SDIO, "uaccess_init() failed: %d\n", ret);
 		goto err_exit;
 	}
 
 	ret = uaccess_device_register(mors, morse_uaccess, &func->dev);
+	pr_err("[debug] - (%s)::%d - work here [%d]\n", __func__, __LINE__, ret);
 	if (ret) {
 		MORSE_SDIO_ERR(mors, "uaccess_device_register() failed: %d\n", ret);
 		goto err_exit;
